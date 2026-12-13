@@ -1,6 +1,6 @@
-# Zero — AI 学习陪伴对话服务
+# AI Study Assistant Chat Service — AI 学习助手对话服务
 
-Zero 是一个面向学习陪伴场景的后端对话服务：学生在话题下与教学 Agent 进行持续多轮对话，Agent 每轮可检索学习材料、出题、判答、讲解；服务提供流式输出、对话持久化、并发与故障一致性、可插拔教学策略，以及可重复的行为评估。
+AI Study Assistant Chat Service 是一个面向学习陪伴场景的后端对话服务：学生在话题下与教学 Agent 进行持续多轮对话，Agent 每轮可检索学习材料、出题、判答、讲解；服务提供流式输出、对话持久化、并发与故障一致性、可插拔教学策略，以及可重复的行为评估。
 
 - 设计说明：[docs/design-notes.md](docs/design-notes.md)
 - 决策记录（含候选与取舍）：[docs/decisions.md](docs/decisions.md)

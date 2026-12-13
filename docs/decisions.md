@@ -1,4 +1,4 @@
-# Zero 设计决策记录（Decision Log）
+# AI Study Assistant Chat Service 设计决策记录（Decision Log）
 
 > 用途：记录题目一/题目二的关键设计决策，作为有效思考证据。
 > 规则：
@@ -837,7 +837,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 模型/端点与命名更新（2026-11-22，用户指令，覆盖 D-model 对应子项）
 - 模型 **qwen3.8-flash**、端点 **https://maas.qianwenaiapi.com/compatible-mode/v1**（OpenAI 兼容协议与适配器设计不变）；密钥 env **API_KEY**（用户指定唯一名，弃 DASHSCOPE_API_KEY/QWEN_API_KEY）。
-- 代码命名不带 zero：包名 `agent`、env 前缀 `AGENT_`、默认 DB `data/agent.db`；仓库名 Zero 保留。
+- 代码命名不带 zero：包名 `agent`、env 前缀 `AGENT_`、默认 DB `data/agent.db`；仓库名 Zero 保留（2026-12-13 更名为 AI-Study-Assistant-Chat-Service，见下方「项目更名」）。
 
 ### 评估基线前调优（2026-11-22）
 - explain-first 指令显式化：答错后**必须调用 provide_explanation**、只有用户实际作答后才 judge_answer（禁自问自答）。起因：harness 验证发现模型以纯文本讲解不调行为工具、首轮自问自答→检查失败（D8.4 已接受风险的实例）。
@@ -853,6 +853,10 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 模型切换（2026-12-02，用户指令）
 - 生成模型默认 **qwen3.8-flash → deepseek-v4.1-flash**；API_KEY 与端点不变；嵌入模型不变（text-embedding-v3）。历史归档 run 各自记录当时模型（qwen），新 run 记 deepseek；跨模型对比需另跑，不与旧归档混比。
+
+### 项目更名（2026-12-13，用户指令）
+- 项目名与仓库名由 **Zero** 改为 **AI Study Assistant Chat Service**（仓库 `AI-Study-Assistant-Chat-Service`）；README、需求清单、设计说明与包 docstring 中的项目名同步更新。
+- 代码命名不变：包名 `agent`、env 前缀 `AGENT_`、默认 DB `data/agent.db`、conda 环境 `zero` 均沿用；本次只改对外名称，不改代码、接口、schema 或测试行为。
 
 ### 工程环境
 conda 环境 `zero`（Python 3.11）；pip 装包；收尾 pip freeze 导出 requirements.txt 保复现。

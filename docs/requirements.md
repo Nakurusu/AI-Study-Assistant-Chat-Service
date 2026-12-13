@@ -1,6 +1,6 @@
-# Zero 需求清单（按优先级）
+# AI Study Assistant Chat Service 需求清单（按优先级）
 
-> 来源：Zero 学习陪伴场景作业（题目一架构设计 + 题目二 Agent 对话服务实现）。
+> 来源：AI Study Assistant Chat Service 学习陪伴场景作业（题目一架构设计 + 题目二 Agent 对话服务实现）。
 > 整理日期：2026-11-21。本清单是题目一设计与题目二实现的共同依据。
 
 ## 优先级定义
