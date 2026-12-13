@@ -1,8 +1,8 @@
 # AI Study Assistant Chat Service 设计决策记录（Decision Log）
 
-> 用途：记录题目一/题目二的关键设计决策，作为有效思考证据。
+> 用途：记录架构设计与实现的关键设计决策及其取舍依据。
 > 规则：
-> 1. **用户主导**：助手提供候选方案与全面利弊分析，由用户拍板。
+> 1. **先比较后决策**：每个决策先列出候选方案与全面的利弊分析，再记录最终选定的方案。
 > 2. **先决策后动手**：所有关键决策完成后才进入实现。
 > 3. **放弃必留因**：每个被放弃的候选方案必须写明清晰原因。
 > 4. **上游优先**：会约束其他决策的决策优先讨论（见依赖排序）。
@@ -61,7 +61,7 @@
 ...
 
 ### 选定方案
-（用户拍板结果 + 日期）
+（选定结果 + 日期）
 
 ### 放弃方案及原因
 - 方案 B：原因……
@@ -76,12 +76,12 @@
 ## D0 技术栈与数据库
 
 状态：已决策（2026-11-21）
-影响需求：C4（多进程）、A1/A3（流式/持久化）、D2/D3 实现基底、H2/H8（评审可运行）
+影响需求：C4（多进程）、A1/A3（流式/持久化）、D2/D3 实现基底、H2/H7（clone 后可运行）
 上游：无  下游：D1/D2/D3/D4
 
 ### 背景与约束
-- 题目推荐 Python；初期**单机多进程**部署；T3 并发验收需两进程或两独立 DB 连接。
-- 工期约 1 天实现；评审需能 clone 即跑（H8）；密钥走环境变量（H3）。
+- 选用 Python；初期**单机多进程**部署；T3 并发验收需两进程或两独立 DB 连接。
+- 工期约 1 天实现；需能 clone 即跑（H7）；密钥走环境变量（H3）。
 - 服务为 IO 密集（模型流式调用），非 CPU 密集。
 
 ### 候选方案与利弊
@@ -89,36 +89,36 @@
 #### 语言
 | 候选 | 利 | 弊 |
 |---|---|---|
-| **Python** | 作业推荐；模型 SDK 生态最全（openai/anthropic/dashscope）；asyncio 原生流式+后台任务；pydantic 校验；开发快 | GIL 下 CPU 密集弱（本服务 IO 密集，无影响）；多进程靠 uvicorn workers |
-| Node/TS | 异步/流式天然 | 偏离推荐；模型 SDK 生态略逊；评审熟悉度成本 |
+| **Python** | 模型 SDK 生态最全（openai/anthropic/dashscope）；asyncio 原生流式+后台任务；pydantic 校验；开发快 | GIL 下 CPU 密集弱（本服务 IO 密集，无影响）；多进程靠 uvicorn workers |
+| Node/TS | 异步/流式天然 | 模型 SDK 生态略逊；团队熟悉度成本 |
 | Go | 并发强、单二进制部署 | AI SDK 生态弱、代码量大、1 天工期风险高 |
 
 #### Web 框架
 | 候选 | 利 | 弊 |
 |---|---|---|
-| **FastAPI** | 原生 async；StreamingResponse/SSE 友好；pydantic 校验；依赖注入利于策略/存储解耦；自动 OpenAPI 文档（评审友好） | 相对新但已成熟 |
+| **FastAPI** | 原生 async；StreamingResponse/SSE 友好；pydantic 校验；依赖注入利于策略/存储解耦；自动 OpenAPI 文档（便于查阅接口） | 相对新但已成熟 |
 | Flask | 简单熟悉 | 同步为主；流式+后台任务+并发需线程/异步 hacks；D2 后台继续方案实现别扭 |
-| Django | ORM/admin 全 | 过重；异步流式不顺手；本题不需要全套 |
+| Django | ORM/admin 全 | 过重；异步流式不顺手；本服务不需要全套 |
 | aiohttp | 轻量 async | 结构化/校验/文档需自建，脚手架成本高于 FastAPI |
 
 #### 数据库（关键轴，直接决定 D3/D2 实现）
 | 候选 | 利 | 弊 | 对 D3/D2 的适配 |
 |---|---|---|---|
-| **SQLite(WAL)** | 零外部依赖、评审即跑；单文件易备份/重启测试；WAL 多进程读+串行写；支持部分唯一索引；事务原子 | 写并发全库串行（本题规模小无碍）；无 advisory lock；无 LISTEN/NOTIFY；跨机共享弱（初期单机 OK） | D3 用部分唯一索引 `(conversation_id) WHERE status='running'` 抢槽+轮询；D2 后台任务在接收进程内，他进程 GET 读 DB；重启扫 running 恢复 |
-| **PostgreSQL** | advisory lock（会话级、崩溃自动释放）；MVCC 写并发强；LISTEN/NOTIFY 跨进程事件；JSONB 审计灵活；生产真实感；50× 演进自然 | 需额外服务（docker/brew）；评审环境+README 成本；连接池管理；工期分心 | D3 用 `pg_advisory_lock`（会话级、持锁专用连接，崩溃自动释放）；D2 恢复同理 |
+| **SQLite(WAL)** | 零外部依赖、clone 即跑；单文件易备份/重启测试；WAL 多进程读+串行写；支持部分唯一索引；事务原子 | 写并发全库串行（本项目规模小无碍）；无 advisory lock；无 LISTEN/NOTIFY；跨机共享弱（初期单机 OK） | D3 用部分唯一索引 `(conversation_id) WHERE status='running'` 抢槽+轮询；D2 后台任务在接收进程内，他进程 GET 读 DB；重启扫 running 恢复 |
+| **PostgreSQL** | advisory lock（会话级、崩溃自动释放）；MVCC 写并发强；LISTEN/NOTIFY 跨进程事件；JSONB 审计灵活；生产真实感；50× 演进自然 | 需额外服务（docker/brew）；环境搭建+README 成本；连接池管理；工期分心 | D3 用 `pg_advisory_lock`（会话级、持锁专用连接，崩溃自动释放）；D2 恢复同理 |
 | MySQL | 常见 | advisory lock 用 GET_LOCK 语义略异；相比 PG 无独特优势；同样需服务 | 与 PG 类似但无优势 |
 
 #### 部署形态
 | 候选 | 利 | 弊 |
 |---|---|---|
-| **uvicorn 多 worker（多进程）** | 符合题目"单机多进程"；共享 DB；T3 可用两进程验证 | 每进程独立事件循环，后台任务/流式扇出限本进程（跨进程靠 DB） |
+| **uvicorn 多 worker（多进程）** | 符合"单机多进程"；共享 DB；T3 可用两进程验证 | 每进程独立事件循环，后台任务/流式扇出限本进程（跨进程靠 DB） |
 | 单进程多 async | 简单 | 不符合多进程验收语境 |
 
-### 推荐组合（供用户拍板，非最终）
+### 推荐组合（讨论稿，最终以「选定方案」为准）
 Python + FastAPI + **SQLite(WAL)** + uvicorn 多 worker。
-核心权衡轴：**SQLite（工期/评审友好）vs PostgreSQL（并发原语优雅/生产感）**——两者都能满足验收，差别在 D3 锁机制与部署成本。PostgreSQL 可作为题目一 50× 演进答案。
+核心权衡轴：**SQLite（工期/上手友好）vs PostgreSQL（并发原语优雅/生产感）**——两者都能满足验收，差别在 D3 锁机制与部署成本。PostgreSQL 可作为 50× 演进方向。
 
-### 深入答疑：SQLite 写串行 vs advisory lock（思考证据）
+### 深入分析：SQLite 写串行 vs advisory lock
 
 **SQLite 写串行不会卡 T3**，前提：写事务短小、模型生成在事务外。
 - 区分两种串行：SQLite 写锁=全库、仅写事务期间（毫秒）；每对话整轮串行=单对话、整轮生成（数秒），后者是 D3 设计意图（验收要求第二轮看到第一轮结果），与 DB 无关，PG 持锁整轮等待时长相同。
@@ -128,23 +128,23 @@ Python + FastAPI + **SQLite(WAL)** + uvicorn 多 worker。
 
 **advisory lock（会话级）优雅在 5 点**：①阻塞等待非轮询；②崩溃随连接断开自动释放（无需租约/清理）；③对话级隔离非全库；④持锁期间可做短事务、无需长事务（对比 FOR UPDATE 行锁需开长事务）；⑤无需额外互斥表。
 - 代价：钉住一个池连接整轮（规模下池压力）；bigint key 可能碰撞（hashtextextended/双 int32 缓解）；归还连接前须确保 unlock；需 PG 服务。
-- 净结论：两者都过 T3；advisory lock 红利主要在规模/省锁代码场景，本题边际红利有限；SQLite 抢槽额外代码（部分唯一索引+轮询）量不大，崩溃恢复反正要做。
+- 净结论：两者都过 T3；advisory lock 红利主要在规模/省锁代码场景，本项目边际红利有限；SQLite 抢槽额外代码（部分唯一索引+轮询）量不大，崩溃恢复反正要做。
 
 ### 部署方案完整后果分析（后果完备，按候选枚举）
 
-后果检查清单（14 维，每个决策通用）：①进程/循环模型 ②跨 worker 实时扇出 ③停机/崩溃孤儿与恢复 ④SQLite 跨进程协调与写竞争 ⑤D3 抢槽跨进程正确性 ⑥进程监管/优雅重载/滚动重启/回收 ⑦心跳/超时误杀长轮 ⑧资源占用 ⑨T3 测试实现 ⑩评审/部署成本 ⑪水平扩展路径 ⑫sticky 路由 ⑬开发热重载 ⑭可观测性。
+后果检查清单（14 维，每个决策通用）：①进程/循环模型 ②跨 worker 实时扇出 ③停机/崩溃孤儿与恢复 ④SQLite 跨进程协调与写竞争 ⑤D3 抢槽跨进程正确性 ⑥进程监管/优雅重载/滚动重启/回收 ⑦心跳/超时误杀长轮 ⑧资源占用 ⑨T3 测试实现 ⑩部署/运维成本 ⑪水平扩展路径 ⑫sticky 路由 ⑬开发热重载 ⑭可观测性。
 
 - **uvicorn --workers N**：②有（进程内任务/队列+内核分发连接，重连落任意 worker→GET 轮询）；③有（脱离任务不被在途请求 drain，超窗取消/崩溃孤儿→D1 恢复）；④WAL+busy_timeout 短写全库串行；⑤部分唯一索引跨进程原子；⑥监管基础；⑦异步 worker 长生成不阻塞心跳、无误杀；⑩零额外依赖最简；⑪SQLite 单文件锁死单机；⑫无 sticky；⑬reload 孤儿。
 - **gunicorn + UvicornWorker**：①②③④⑤⑦⑧⑨⑪⑫⑭ 与 uvicorn **完全相同**；⑥更强（graceful_timeout/滚动重启/max_requests 回收）；③补充：max_requests 回收周期性引入孤儿；⑦补充：异步心跳不被长生成阻塞，不误杀（区别同步 worker）；⑩多一依赖。**净差异仅⑥监管。**
 - **单进程 workers=1**：②**消失**（唯一进程，队列对所有重连可见）——唯一消除②的候选；③仍有；④无跨进程竞争；⑥无监管进程死=全停；⑧无法用多核；⑨T3 只能两独立连接、无法验证跨进程锁；**违反 C4 多进程→弃**。
 - **多实例+nginx**：②③同 uvicorn；⑫**可 sticky**（ip_hash/cookie）部分缓解②（实例死亡失效）；⑥nginx 健康检查+LB，进程监管仍需 systemd；⑩单机运维过度。
-- **docker N 副本**：②③同；④⑪**致命**：多副本共享 SQLite 不可靠（WAL 依赖同机共享内存，跨容器/网络 fs 锁不安全）→**实质强制 PG 或单副本**；⑩评审需 docker 成本最高。
+- **docker N 副本**：②③同；④⑪**致命**：多副本共享 SQLite 不可靠（WAL 依赖同机共享内存，跨容器/网络 fs 锁不安全）→**实质强制 PG 或单副本**；⑩需要 docker，成本最高。
 
 **框架×部署交互（改变⑦）**：Flask + gunicorn 同步 worker → 长流式请求阻塞心跳 → **timeout 误杀长轮**（异步框架无此后果）；Flask 做 D2-A 还需退到线程，②③依旧。
 
 **结论**：②③架构性，存在于所有多进程异步候选，换服务器消不掉；唯一消除②的单进程违反 C4；docker 多副本额外触发④⑪强制 PG；nginx 独有 sticky 部分缓解②但运维过度；uvicorn vs gunicorn 真实差异仅⑥监管；Flask 新增⑦误杀→支持异步框架。
 
-### 选定方案（已决策 2026-11-21，用户确认）
+### 选定方案（已决策 2026-11-21）
 - 语言：**Python**
 - 框架：**FastAPI**（async + Depends 注入 + pydantic 校验 + 自动 OpenAPI）
 - 数据库：**SQLite(WAL)**；PostgreSQL 作 50× 演进
@@ -153,17 +153,17 @@ Python + FastAPI + **SQLite(WAL)** + uvicorn 多 worker。
 
 ### 放弃方案及原因（已定子项）
 **数据库**
-- PostgreSQL（初期放弃）：需额外服务、评审环境+README 成本、工期分心；advisory lock 红利在本题单机小规模边际有限。**保留为 50× 演进方案**（MVCC 并发写 + 网络共享状态使能水平扩展 + 读副本）。
+- PostgreSQL（初期放弃）：需额外服务、环境搭建+README 成本、工期分心；advisory lock 红利在本项目单机小规模边际有限。**保留为 50× 演进方案**（MVCC 并发写 + 网络共享状态使能水平扩展 + 读副本）。
 - MySQL：相比 PG 无独特优势、同样需服务、GET_LOCK 语义略异。
 
 **部署**
-- uvicorn --workers：监管基础，无逐 worker 优雅重载/滚动重启/回收；用户重视监管成熟度故选 gunicorn。注明两者架构后果②③相同，gunicorn 仅⑥更强。
+- uvicorn --workers：监管基础，无逐 worker 优雅重载/滚动重启/回收；重视监管成熟度故选 gunicorn。注明两者架构后果②③相同，gunicorn 仅⑥更强。
 - 单进程 workers=1：违反 C4 多进程设定；虽唯一消除②但不可选。
 - 多实例+nginx：单机运维过度；sticky 部分缓解②但实例死亡失效，不值。
-- docker N 副本：评审需 docker 成本高；且多副本+SQLite 共享不安全（WAL 跨容器/网络 fs）实质强制 PG，与初期 SQLite 决策冲突。
+- docker N 副本：需要 docker，成本高；且多副本+SQLite 共享不安全（WAL 跨容器/网络 fs）实质强制 PG，与初期 SQLite 决策冲突。
 
 **语言**
-- Node/TS：偏离作业推荐；模型 SDK 生态略逊；评审熟悉度成本。
+- Node/TS：模型 SDK 生态略逊；团队熟悉度成本。
 - Go：AI SDK 生态弱、代码量大、1 天工期风险高。
 
 **框架**
@@ -171,7 +171,7 @@ Python + FastAPI + **SQLite(WAL)** + uvicorn 多 worker。
 - Django：过重（ORM/admin/auth 大量用不上）；异步 ORM/流式不顺手；无原生 DI。
 - aiohttp：持久循环可行但 DI/校验/文档全自建，脚手架成本高于 FastAPI。
 - Starlette（裸）：同 FastAPI 底层但校验/DI/文档自建，无增益。
-- Litestar：技术等价但生态/评审熟悉度逊，备选未选。
+- Litestar：技术等价但生态/熟悉度逊，备选未选。
 - Sanic/Quart：非主流增益，生态较小。
 
 ### 对下游的影响
@@ -191,7 +191,7 @@ Python + FastAPI + **SQLite(WAL)** + uvicorn 多 worker。
 
 不变：架构后果②③仍在，gunicorn 消不掉；D1 启动恢复强制。
 
-### 50× 演进定位（PostgreSQL 角色，喂 I1 选答）
+### 50× 演进定位（PostgreSQL 角色，喂 I1 扩展演进）
 初期 SQLite 足够：长 IO 轮次+少量毫秒短写，单写者天花板需上千活跃对话才逼近；D3 每对话串行不增加全局竞争；WAL 并发读。
 50× 瓶颈排序：①模型 API 并发/限流/成本（外部，PG 不解）②流式长连接/单机并发（fd/内存/loop/NIC）③SQLite 单写者 ceiling+单文件无法跨机共享 ④读负载 ⑤检索。
 PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **网络化共享权威状态（水平扩展使能器）** + 读副本。PG 必要非充分。
@@ -205,8 +205,8 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - 2B PG LISTEN/NOTIFY：刷部分后 NOTIFY(turn_id,offset)，他 worker LISTEN 回查推流。真推送/复用 PG；依赖 PG、payload≤8000B、LISTEN 钉连接、重连漏通知需 reconcile。迁 PG 时选。
 - 2C Redis Streams：XADD 增量、XREAD 订阅。低延迟/解耦/可回放补漏；引 Redis、需回落 DB、保留内存。
 - 2D sticky 路由：LB 路由回 owning worker。无 app 改动保平滑；仅 owner 活着有效、死亡/回收失效仍需 DB 回落、共享 socket gunicorn 难 sticky 需多实例+nginx。脆弱部分缓解。
-- 2E 独立生成层+共享后端：生成挪任务层(Celery/arq/dramatiq+broker)，web 入队订阅。web/生成独立扩展、同时解③；最大改造、幂等/重试、Q2 过度。50× 终态。
-- 阶梯 2A→2B/2C→2E；Q2 不需②完善（GET 满足 G6），记限制+演进。
+- 2E 独立生成层+共享后端：生成挪任务层(Celery/arq/dramatiq+broker)，web 入队订阅。web/生成独立扩展、同时解③；最大改造、幂等/重试、首版 过度。50× 终态。
+- 阶梯 2A→2B/2C→2E；首版 不需②完善（GET 满足 G6），记限制+演进。
 
 **③停机/崩溃孤儿**（区分优雅停机可减 vs 崩溃只能检测恢复）：
 - 3A drain 钩子：shutdown 停接收→asyncio.wait(任务注册表,deadline)跑完提交。消优雅孤儿/服务器无关；拖慢重启、超窗仍孤儿、不解崩溃、deadline<graceful_timeout。初期就做。
@@ -215,11 +215,11 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - 3D 可续跑：孤儿从头重发模型(用持久化 TurnPlan/快照)或带前缀续写。UX 好；浪费 token/不确定、API 普遍不支持流中途续跑、需幂等。P2。
 - 3E 持久任务队列：job 入 broker ack/重投，进程死红投。根本解③；至少一次→幂等强制、broker 运维。50× 终态(=2E)。
 
-**关键前移**：用户选 gunicorn 滚动重启 → 3B owner 感知是**初期正确性必需**（否则滚动重启杀兄弟轮次），前移进 D1：turns 带 owner_worker+存活/租约字段，恢复 owner 感知。T1 整服务重启 naive 标记恰好安全，但滚动重启必须 owner 感知。初期用 instance UUID+心跳新鲜度（D8.7）；生产用 3C。
+**关键前移**：选用 gunicorn 滚动重启 → 3B owner 感知是**初期正确性必需**（否则滚动重启杀兄弟轮次），前移进 D1：turns 带 owner_worker+存活/租约字段，恢复 owner 感知。T1 整服务重启 naive 标记恰好安全，但滚动重启必须 owner 感知。初期用 instance UUID+心跳新鲜度（D8.7）；生产用 3C。
 
 **收敛**：2E=3E 同一动作（独立生成层+持久队列），50× 终态同时解②③。根因同源：生成任务寿命绑定 web 进程内存；外置任务寿命则两后果俱消，代价幂等+设施。
 
-### 面向 2E/3E 移植的预留接口（evolvability seams，喂 G8/B1/D1/D2/D5/D8 与 Q1 模块图）
+### 面向 2E/3E 移植的预留接口（evolvability seams，喂 G8/B1/D1/D2/D5/D8 与架构模块图）
 
 目标：把"生成任务寿命外置"移植做成局部实现替换而非重写。**光留接口不够**，需 3 条行为纪律 + 接口边界 + 配置接线。
 
@@ -240,8 +240,8 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 | 配置/DI 组合根 | config 选实现，FastAPI Depends 接线 | flip config 到 queue/redis/pg | 迁移=配置+新实现 |
 
 **纪律与权衡（避免过度设计）**：只留接口+进程内实现+配置槽，**绝不现在写投机实现**（不引 broker/Redis/PG 依赖、不写队列 worker、不建通用插件框架）。大多数 seam 现在就回本（Repo→可测试、ModelClient→供应商切换、TurnSlot→D3 解耦、DeltaChannel→executor 本就要发增量、Runner→handler 本就要派发）；纯未来的仅配置槽 queue/redis/pg 模式——留槽不造实现。成本=少量间接/样板（turn_id 贯穿抵消）；收益=2E/3E 局部替换。
-**最小集**：3 纪律 + Runner/DeltaChannel/Repo/TurnSlot/Recovery/ModelClient 六接口 + DI 配置槽；与 B4 策略扩展同源（接口+注册）。（用户已确认采纳，2026-11-21）
-**映射**：接口即 Q1 架构图模块边界；G8 实现指引、B1 位置无关、C2/C3 幂等恢复、D8 可序列化快照、I1 演进落地。前移约束：D1 turns 带 owner+租约/写入幂等；D2 DeltaChannel offset；D5 TurnPlan 可序列化/executor 位置无关。
+**最小集**：3 纪律 + Runner/DeltaChannel/Repo/TurnSlot/Recovery/ModelClient 六接口 + DI 配置槽；与 B4 策略扩展同源（接口+注册）。（已确认采纳，2026-11-21）
+**映射**：接口即架构图的模块边界；G8 实现指引、B1 位置无关、C2/C3 幂等恢复、D8 可序列化快照、I1 演进落地。前移约束：D1 turns 带 owner+租约/写入幂等；D2 DeltaChannel offset；D5 TurnPlan 可序列化/executor 位置无关。
 
 ---
 
@@ -251,26 +251,26 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 影响需求：A3/B8/G2/G4/G5、C4、D8；上游 D0；下游 D1/D3/D7/D8
 
 ### 背景与约束
-- Q1 Q2 要求四类数据各自权威源：①原始材料及解析/检索产物 ②对话消息与轮次状态 ③学习进度/答题记录 ④每轮上下文/策略版本/执行记录。
-- C4：DB 为权威，进程内不持权威状态。完整历史 ≠ 模型上下文。Q2 预置材料片段、不做上传解析。
+- 架构与实现要求四类数据各自权威源：①原始材料及解析/检索产物 ②对话消息与轮次状态 ③学习进度/答题记录 ④每轮上下文/策略版本/执行记录。
+- C4：DB 为权威，进程内不持权威状态。完整历史 ≠ 模型上下文。首版 预置材料片段、不做上传解析。
 - seams 约束：Repo 接口（SQLite→PG）、上下文/plan 可序列化。
 
 ### 子决策 4.1 权威模型（已定 C + append-only 方向，scope 待确认）
 | 候选 | 机制 | 利 | 弊/后果 |
 |---|---|---|---|
-| A 状态表权威 | messages/turns/learning_state 为当前态权威；audit 追加 | 读直接、简单、Q2 友好 | 历史变更需额外审计承载 |
-| B 事件溯源 | 追加事件日志为权威，当前态=投影 | 可回放/审计强 | 投影/回放/一致性复杂，Q2 过度 |
+| A 状态表权威 | messages/turns/learning_state 为当前态权威；audit 追加 | 读直接、简单、首版 友好 | 历史变更需额外审计承载 |
+| B 事件溯源 | 追加事件日志为权威，当前态=投影 | 可回放/审计强 | 投影/回放/一致性复杂，首版 过度 |
 | **C 混合（选定基础）** | 当前态用状态表；audit/答题记录追加只读；学习状态由事件更新 | 兼顾直读与可追溯 | 学习状态更新须与答题记录事务一致 |
-- 用户追加约束：在 C 基础上**禁止 UPDATE/DELETE，只 append-only**（immutability 原则）。
+- 追加约束：在 C 基础上**禁止 UPDATE/DELETE，只 append-only**（immutability 原则）。
 - **真实张力**：与 D1 轮次状态机（status 是 UPDATE）、D3 running 槽（部分唯一索引依赖改 status）、部分回复刷盘（UPDATE content）冲突；no-delete 与擦除冲突（物理不删⇒擦除靠 crypto-shred+tombstone）。
 - 调和：权威业务记录 append-only（turn_events/message_deltas/answer_events/audit/materials）；当前态=派生投影（最新事件/聚合，可重建非权威）；running-slot 锁=可变协调（非业务数据，豁免）；擦除=append tombstone+crypto-shred。
 - **实质漂向 B（事件溯源）**：权威=append-only 日志，状态表降为派生投影；代价=投影/派生逻辑+更多行+复杂度↑。
 - **scope 已定：乙（分层），2026-11-21**。 framing：这不是"为工期妥协"，而是**界定 append-only 的适用范围**——append-only 适用于天然不可变记录（audit/materials/answer_events）；messages/turns/learning_state 用可变状态表（C 原样，D1/D3 简单）；全量 append-only 作演进。
-- 甲（Q2 全量 append-only/事件溯源）已在 4.1 因投影复杂度对 Q2 过度被否；再选甲等于把否掉的方案请回来，决策不一致→维持否。
-- 乙后果：D1 轮次 status 可 UPDATE、D3 running 槽部分唯一索引按原设计成立、部分回复可 UPDATE 刷盘；擦除对可变状态表可物理删（Q2），材料/审计走 crypto-shred+tombstone。
+- 甲（首版 全量 append-only/事件溯源）已在 4.1 因投影复杂度对 首版 过度被否；再选甲等于把否掉的方案请回来，决策不一致→维持否。
+- 乙后果：D1 轮次 status 可 UPDATE、D3 running 槽部分唯一索引按原设计成立、部分回复可 UPDATE 刷盘；擦除对可变状态表可物理删（首版），材料/审计走 crypto-shred+tombstone。
 
 ### 子决策 4.2 四类数据权威与存放（推荐）
-| 数据类 | 权威 | 派生/瞬态 | Q2 落地 | 设计演进 |
+| 数据类 | 权威 | 派生/瞬态 | 首版 落地 | 设计演进 |
 |---|---|---|---|---|
 | 原始材料 | 原文文件（磁盘/对象存储） | — | 预置片段存 DB（material_snippets）为权威 | 对象存储 |
 | 解析/检索产物 | 派生（可由原文重建） | 分块/嵌入/索引 | 无解析，预置片段 | chunk+向量索引流水线 |
@@ -284,21 +284,21 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 | A 全量渲染快照 | 精确可复现 | 体积大；**删除后仍保留被删内容→违反擦除** |
 | **B 引用（选定）**：message_ids+snippet_ids+plan_version+窗口参数 | 紧凑；**删除后引用解析为空/tombstone，内容不可复现→符合擦除权** | 删除后该轮上下文不再可复现（期望行为） |
 | C 混合（引用+hash+关键 inline） | 删除后关键内容存活 | **inline 保留用户明确要求删除的内容→违反擦除语义，弃** |
-- 用户裁决：删除就应让内容指向为空，用户明确要求删除的内容不应可复现→选 B，弃 A/C。
+- 裁决：删除就应让内容指向为空，用户明确要求删除的内容不应可复现→选 B，弃 A/C。
 - 机制：audit 只存引用 ID+metadata（策略版本/token/检查）；删除→源内容移除→引用解析为空/tombstone（优雅处理不报错）。
 - 后果（完备）：删除后上下文不可复现（复现性让位擦除权）；评估用活数据不受影响；需优雅处理悬空引用。喂 G5/D1/D8。
 
-### 子决策 4.4 Q2 预置材料存放（已定 C + 内容 hash insert-or-ignore + seed_manifest_hash，2026-11-21）
+### 子决策 4.4 首版 预置材料存放（已定 C + 内容 hash insert-or-ignore + seed_manifest_hash，2026-11-21）
 | 候选 | 利 | 弊 |
 |---|---|---|
 | A DB rows | SQL 工具可查、事务、Repo 一致 | 种子需脚本 |
 | B JSON 文件 | 版本化固定用例简单 | 工具读文件不走 Repo、无 SQL 查询 |
 | **C JSON 种子→初始化载入 DB（选定）** | 版本化 fixture（E1/E2 复现）+ DB 运行时查询 | 初始化载入步骤 |
-- 用户细化：按**内容 hash 做 insert-or-ignore**（非 update，与 4.1 append-only 一致）→重复跑不插重复行（E6 幂等 seeding）。
+- 细化：按**内容 hash 做 insert-or-ignore**（非 update，与 4.1 append-only 一致）→重复跑不插重复行（E6 幂等 seeding）。
 - **seed_manifest_hash 记元数据表**：E2 控制变量凭据，证明两跑同种子。manifest=预置材料 HMAC ID 集合+用例定义+初始数据版本，规范化排序+canonical 序列化后哈希（确定性）；seed 用固定 HMAC key 保证 ID/hash 跨跑稳定；模型/参数/策略版本另按 run 记录。
 
 ### 子决策 4.5 材料存储：内容寻址 + 不可变桶 + 信封加密（已定 (a)，2026-11-21）
-- 用户决策：内容寻址 hash 为 key + 不可变桶；调和取 **(a) 加密粉碎**，细化为：
+- 决策：内容寻址 hash 为 key + 不可变桶；调和取 **(a) 加密粉碎**，细化为：
   - **per-user KEK + per-object DEK（信封加密）**：DEK 加密对象，KEK 包裹 DEK，KEK 在 KMS。
   - **内容 ID 用 HMAC（per-user key）而非裸 SHA**：防跨用户指纹关联/存在性泄露；去重退化为用户内。
   - **删除 = 销毁 KEK + 消息侧 tombstone**（存储层密文不可读 + 应用层引用返回空，双层擦除）。
@@ -312,9 +312,9 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
   - 共享材料：材料属话题可被多对话引用；删对话=tombstone 其消息/审计引用，不动共享话题材料；删话题才销毁话题材料 DEK。
   - HMAC key per-user，擦除时一并销毁；seed 用固定 key。
   - 不可逆 guardrail：销毁需授权+审计；误销毁=永久损失（宽限期 vs 即时擦除权衡）。
-- Q2 简化：预置片段存 DB、ID=HMAC 内容 ID、append-only insert-or-ignore、可物理删；不引真实 KMS/对象存储；信封加密+不可变桶+加密粉碎是迁对象存储的生产设计。
+- 首版 简化：预置片段存 DB、ID=HMAC 内容 ID、append-only insert-or-ignore、可物理删；不引真实 KMS/对象存储；信封加密+不可变桶+加密粉碎是迁对象存储的生产设计。
 - 检索：初期关键词查预置片段；演进向量索引。
-- **已确认（2026-11-21）**：KEK 粒度调和（对话/话题删除用 per-object DEK 销毁、KEK 仅整用户）+ KMS 降级 fail-closed + 擦除缓存失效。用户补两前提：
+- **已确认（2026-11-21）**：KEK 粒度调和（对话/话题删除用 per-object DEK 销毁、KEK 仅整用户）+ KMS 降级 fail-closed + 擦除缓存失效。补充两个前提：
   - **前提 A：wrapped DEK 存独立可删 key store，不内联进不可变对象元数据**（否则对象不可变连 DEK 锁死、备份删不净）。不可变桶只存密文。
     - critical 补充：整用户擦除（毁 KEK）备份天然无害；**granular 擦除（删 wrapped DEK 记录、KEK 仍活）若 key store 备份保留 wrapped DEK 则可恢复→不干净**。故 DEK 也做 **KMS 托管密钥**，granular 擦除=KMS 调度销毁 DEK，备份失效；KEK/DEK 统一 KMS 销毁机制。代价=per-object KMS 密钥数/成本/配额。（或要求 key store 备份可 purge，运维更难。）
   - **前提 B：擦除缓存失效全集群生效，用 per-user key_epoch 自增让旧缓存自然失效，不只清本进程**。
@@ -322,17 +322,17 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
     - 后果：擦除延迟由 epoch 检查新鲜度界定（建议读穿透/极短 TTL）；per-user epoch 偏粗（granular 擦除过度失效该用户全部缓存，安全但性能代价，可 per-conversation epoch 细化）；epoch 自增原子+持久，先增 epoch+毁密钥再确认擦除；读路径多一次共享 epoch 读（比 KMS 便宜）；50× 多节点同样适用。
 
 ### 推荐汇总
-混合权威（状态表+追加审计）；DB 为对话/状态/审计权威；原文权威+派生可重建；上下文=纯引用（删除指向空，4.3=B）；材料=内容寻址 hash+不可变桶（4.5，已定：加密粉碎）；Q2 预置=JSON 种子→DB；演进=对象存储+向量索引。
+混合权威（状态表+追加审计）；DB 为对话/状态/审计权威；原文权威+派生可重建；上下文=纯引用（删除指向空，4.3=B）；材料=内容寻址 hash+不可变桶（4.5，已定：加密粉碎）；首版 预置=JSON 种子→DB；演进=对象存储+向量索引。
 
 ### 选定方案（已决策 2026-11-21）
 - 4.1 权威模型：**C 混合 + append-only 分层（乙）**——audit/materials/answer_events append-only；messages/turns/learning_state 可变状态表；全量 append-only 作演进。界定适用范围，非工期妥协。
 - 4.2 分层：DB 为对话/状态/审计权威；原文权威+派生可重建（采纳）。
 - 4.3 上下文记录：**B 纯引用**（删除指向空/tombstone、内容不可复现）。
-- 4.4 Q2 预置：**C JSON 种子→DB + 内容 hash insert-or-ignore + seed_manifest_hash**（E2 凭据）。
+- 4.4 首版 预置：**C JSON 种子→DB + 内容 hash insert-or-ignore + seed_manifest_hash**（E2 凭据）。
 - 4.5 材料存储：**内容寻址 HMAC + 不可变桶 + (a) 信封加密粉碎**（per-user KEK/per-object DEK 均 KMS 托管；删除=KMS 销毁 KEK/DEK+消息 tombstone；wrapped DEK 独立可删 key store；per-user key_epoch 全集群缓存失效；fail-closed 降级）。
 
 ### 放弃方案及原因
-- 4.1 甲（全量 append-only/事件溯源）：投影/派生复杂度对 Q2 过度→否；选乙是界定 append-only 适用范围，非妥协，维持对甲的否。
+- 4.1 甲（全量 append-only/事件溯源）：投影/派生复杂度对 首版 过度→否；选乙是界定 append-only 适用范围，非妥协，维持对甲的否。
 - 4.3 A 全量快照 / C 混合 inline：删除后仍保留用户明确要求删除的内容，违反擦除语义/隐私→弃。选 B 纯引用。
 - 4.5 (b) governance：擦除依赖特权流程、治理复杂→弃；(c) 版本化+删除标记：版本保留与擦除平衡复杂、真擦除仍需特权 purge→弃。选 (a) 信封加密粉碎（不可变+擦除两全）。
 - 4.5 裸 SHA 内容 ID：跨用户指纹关联/存在性泄露→弃，改 per-user HMAC。
@@ -368,8 +368,8 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - worker_liveness(instance_uuid, last_heartbeat) + running-slot 协调（D3）
 
 ### 子决策 1.2 轮次状态机（已定 2026-11-21）
-- Q2 实际流转：**running → completed / failed / interrupted**（三者皆终态）。
-- schema CHECK 保留 **pending**，注释"预留给 2E 入队未领取"，**Q2 不写入 pending**（抢槽即 running）。
+- 首版 实际流转：**running → completed / failed / interrupted**（三者皆终态）。
+- schema CHECK 保留 **pending**，注释"预留给 2E 入队未领取"，**首版 不写入 pending**（抢槽即 running）。
 - **interrupted vs failed 是语义不是技术**：failed 带 error_code（模型报错、工具超时）；interrupted 带 reason（drain 超时、用户取消、进程回收）。UI 文案不同→分开。
 - **只允许 running → 终态，禁止终态复活**。重试 = 新建 turn 带 parent_turn_id，不在原行改。
 
@@ -395,18 +395,18 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 选定方案（已决策 2026-11-21）
 - 1.1 实体模型：turns/messages/audit/learning_state/answer_events/material_snippets/metadata/worker_liveness（messages 加 is_partial；turns 加 parent_turn_id/error_code/interrupt_reason）。
-- 1.2 状态机：running→completed/failed/interrupted；CHECK 预留 pending（2E，Q2 不写）；interrupted(reason) vs failed(error_code) 语义分开；禁终态复活，重试=新 turn+parent_turn_id。
+- 1.2 状态机：running→completed/failed/interrupted；CHECK 预留 pending（2E，首版 不写）；interrupted(reason) vs failed(error_code) 语义分开；禁终态复活，重试=新 turn+parent_turn_id。
 - 1.3 seq：抢槽后分配，用户/回复相邻成对（T3）。
 - 1.4 部分回复：A UPDATE-in-place + 抢槽同事务建 assistant 占位行；is_partial 标记；上下文排除 partial；GET 可返 partial 打标、审计只记最终。
 - 1.5 owner：甲 lease/heartbeat，owner 感知恢复。
 - 1.6 幂等：UNIQUE(conversation_id,client_msg_id)；assistant 按 turn_id upsert。
 
 ### 放弃方案及原因
-- 1.4 B append deltas：乙已可变状态表，UPDATE 更简；部分回放非 Q2 必需→弃（append-only 审计另记最终）。
+- 1.4 B append deltas：乙已可变状态表，UPDATE 更简；部分回放非 首版 必需→弃（append-only 审计另记最终）。
 - 1.4 生成完才插 assistant 行：中断时缺回复行→T3 失败场景成对有序断→弃，改抢槽同事务占位。
 - 1.5 乙 pid 简化：pid 复用风险、跨机不适用→弃，选 lease/heartbeat。
 - 1.2 终态复活/原行重试：破坏状态机不可逆与审计→弃，重试=新 turn+parent_turn_id。
-- 1.2 Q2 写入 pending：Q2 抢槽即 running，pending 仅 2E 入队语义→CHECK 预留但不写。
+- 1.2 首版 写入 pending：首版 抢槽即 running，pending 仅 2E 入队语义→CHECK 预留但不写。
 
 ### 对下游的影响
 - D2：interrupted 态语义、部分落库方式（1.4）。
@@ -438,7 +438,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 子决策 2.3 重连视图（D1/②约束）
 - GET 历史：running 返回 partial（is_partial 打标）；completed 返回完整。
-- 可选 resume-stream 端点（P2，②跨 worker 用 DB 轮询）；Q2 重连=GET。
+- 可选 resume-stream 端点（P2，②跨 worker 用 DB 轮询）；首版 重连=GET。
 
 ### 子决策 2.4 完成/失败信号（A1）
 - SSE 终止事件：done（completed）/ error（failed+error_code）/ interrupted（+reason）。
@@ -450,7 +450,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - 端点：POST /conversations/{id}/turns/{turn_id}/cancel（仅 running 有效）。
 - 机制（跨 worker，②）：取消请求可能落到非 owning worker→**DB 写 cancel_requested 标志**；owning worker 生成循环每 chunk 间检查标志→中止→标 interrupted(reason=user_cancel)、保留 partial、释放槽。DB 中介取消，跨 worker 成立。
 - 后果：取消非即时（延迟=检查间隔）；与完成竞态→若已终态则 no-op 返回当前状态（禁终态复活 D1）；幂等；释放槽供下一轮。
-- Q2：实现该端点以支撑 interrupted(user_cancel)；T2 测断连（A 下→completed），取消端点另测。
+- 首版：实现该端点以支撑 interrupted(user_cancel)；T2 测断连（A 下→completed），取消端点另测。
 
 ### 选定方案（已决策 2026-11-21）
 - 2.1 A 后台继续：断连取消订阅不取消任务，跑完 completed。
@@ -490,7 +490,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 | B 无限等待 | poll 直到空 | 不拒绝 | 长轮堆积、请求挂死 |
 | C 排队事件 | SSE 先发 queued 后台排队 | UX 好 | 复杂 |
 - 推荐 A：poll~150ms，超时~30-60s→**409**，客户端重试（client_msg_id 幂等保不重）。
-- **状态码语义（503 不合适，用户质疑成立）**：503=服务器整体不可用/过载（全局），此处是单对话锁竞争、服务器健康→范畴错误；误用触发 LB 健康检查/熔断/监控告警/重试风暴，把健康 per-conversation 忙当服务宕机。**409 Conflict**=资源当前状态冲突（有 running turn），配 error_code=conversation_busy+Retry-After，幂等重试。423 Locked 更字面但 WebDAV obscure；429 速率配额语义不符；408 等客户端超时方向反。
+- **状态码语义（503 不合适）**：503=服务器整体不可用/过载（全局），此处是单对话锁竞争、服务器健康→范畴错误；误用触发 LB 健康检查/熔断/监控告警/重试风暴，把健康 per-conversation 忙当服务宕机。**409 Conflict**=资源当前状态冲突（有 running turn），配 error_code=conversation_busy+Retry-After，幂等重试。423 Locked 更字面但 WebDAV obscure；429 速率配额语义不符；408 等客户端超时方向反。
 
 ### 子决策 3.3 幂等（D1 约束）
 - UNIQUE(conversation_id, client_msg_id)：重试同 client_msg_id→返回已有 turn，不新建。
@@ -506,7 +506,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 放弃方案及原因
 - 3.2 B 无限等待：长轮堆积、请求挂死→弃。
-- 3.2 C 排队事件：UX 好但复杂，Q2 过度→弃。
+- 3.2 C 排队事件：UX 好但复杂，首版 过度→弃。
 - 3.2 拒绝码 503：服务器整体不可用语义，此处单对话锁竞争服务器健康→范畴错误（触发 LB/熔断/告警/重试风暴）→弃，用 409。423 WebDAV obscure、429 速率配额、408 方向反→均弃。
 
 ### 对下游的影响
@@ -517,13 +517,13 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 ## D-model 模型 API 供应商/模型
 
 状态：已决策（2026-11-21）
-影响需求：B7/A1/D8/E3/E2/H6；上游 独立集成层；下游 执行器实现
+影响需求：B7/A1/D8/E3/E2/H5；上游 独立集成层；下游 执行器实现
 
 ### 背景与约束
-- 真实模型 API（H6）；≥1 工具的真实 tool call 运行示例（B7）；流式（A1）；token 计量（E3）；评估固定模型+参数（E2）。
+- 真实模型 API（H5）；≥1 工具的真实 tool call 运行示例（B7）；流式（A1）；token 计量（E3）；评估固定模型+参数（E2）。
 - ModelClient seam：executor 依赖接口非具体 SDK→供应商可换、50× 限流/缓存可插此后。
 
-### 子决策 m.1 供应商/模型（待用户：手上哪家密钥）
+### 子决策 m.1 供应商/模型（取决于可用的模型密钥）
 | 候选 | SDK/协议 | 工具调用 | 流式 | token 字段 |
 |---|---|---|---|---|
 | OpenAI GPT | openai SDK | tools/function calling | SSE delta.content/tool_calls | usage.prompt/completion_tokens |
@@ -531,7 +531,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 | DashScope Qwen | openai 兼容端点 | 同 OpenAI | 同 OpenAI | 同 OpenAI |
 | 其他兼容(DeepSeek/Moonshot/本地) | openai SDK+base_url | 同 OpenAI | 同 OpenAI | 同 OpenAI |
 - OpenAI 兼容覆盖最广（DashScope/DeepSeek/Moonshot 走 openai SDK+base_url）。
-- **已定（2026-11-21）：DashScope Qwen + OpenAI 兼容端点**（用户密钥为 qwen）。
+- **已定（2026-11-21）：DashScope Qwen + OpenAI 兼容端点**（可用的密钥为 qwen）。
   - SDK：openai SDK，base_url=https://dashscope.aliyuncs.com/compatible-mode/v1；密钥 env DASHSCOPE_API_KEY（H3 不入库）。
   - 工具调用：OpenAI tools/function calling（qwen3.8-max 支持）；流式 SSE delta.content/delta.tool_calls。
   - token：usage.prompt_tokens/completion_tokens；**流式需 stream_options={include_usage:true} 才返 usage**（E3 计量关键）。
@@ -553,9 +553,9 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - m.3 OpenAI tools 协议；预置材料片段查询工具，真实 tool call 循环。
 
 ### 放弃方案及原因
-- Anthropic 单独适配器：用户无密钥、协议差异大（tool_use/content_block_delta/input_output_tokens）→弃。
+- Anthropic 单独适配器：无可用密钥、协议差异大（tool_use/content_block_delta/input_output_tokens）→弃。
 - 原生 dashscope SDK：非 OpenAI 兼容、额外协议→弃，用 OpenAI 兼容统一（覆盖最广）。
-- 设计期固定模型/params 值：用户选择开发后手动调→弃固定，改预留预设值 + 运行期单配置源强制 E2 一致。
+- 设计期固定模型/params 值：改为开发后手动调→弃固定，改预留预设值 + 运行期单配置源强制 E2 一致。
 
 ### 对下游的影响
 - 执行器模型循环/工具循环按归一事件实现；D8 token 字段按供应商 usage 映射。
@@ -652,7 +652,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 子决策 6.6 实验分配（G7，设计 P0/实现 P2）
 - 独立分配模块：stable hash(experiment_id, conversation_id/user_id)→bucket→策略；分配结果写对话；追踪实际策略。
-- 稳定分组：同 conversation/user 在同实验恒同桶。Q2 实现 P2（per-conversation 显式配置已够评估）。
+- 稳定分组：同 conversation/user 在同实验恒同桶。首版 实现 P2（per-conversation 显式配置已够评估）。
 
 ### 选定方案（已决策 2026-11-21）
 - 6.1 注册表 name→{version→factory}，旧版本保留；新增策略=接口+注册一行（B4）。
@@ -660,11 +660,11 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - 6.3 回滚=改配置指旧版本（旧版本仍注册），无需发版；plan_schema_version 兼容校验。
 - 6.4 planned（配置/分配解析）+actual（回退后）都落审计+fallback_reason 枚举。
 - 6.5 default=explain-first。
-- 6.6 实验分配：设计 P0（稳定哈希分组+分配写对话+追踪实际），实现 P2（Q2 per-conversation 显式配置够评估）。
+- 6.6 实验分配：设计 P0（稳定哈希分组+分配写对话+追踪实际），实现 P2（首版 per-conversation 显式配置够评估）。
 
 ### 放弃方案及原因
 - 6.5 practice-first 作默认：explain-first 是更稳妥的通用教学兜底→默认选 explain-first，practice-first 作对比策略。
-- 6.6 Q2 实现稳定分组：非最小服务必需、per-conversation 配置已够评估→实现 P2，仅设计。
+- 6.6 首版 实现稳定分组：非最小服务必需、per-conversation 配置已够评估→实现 P2，仅设计。
 - 回滚需发版/删旧版本：旧版本保留+配置指向即可回滚→弃发版式回滚。
 
 ### 对下游的影响
@@ -754,7 +754,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 ### 背景与约束
 - B8 完整历史≠模型上下文；长对话/大材料处理；本轮上下文可追溯。
 - D5.3 策略.plan() 调用纯助手；D5.2 纯无 IO；D5.1 候选池 config 固定两策略同；D4.3 输出纯引用；D1.4 排除 partial；D8.1 context_builder_version。
-- Q2 最小：窗口+预置片段；摘要 P2(I5)；完整检索豁免。
+- 首版 最小：窗口+预置片段；摘要 P2(I5)；完整检索暂不做。
 
 ### 子决策 7.1 角色与接口（推荐）
 - 纯助手（strategy.plan() 内调用，无 IO）：输入 PlanInput 候选（history/learning_state/material_candidates/config）→输出 context 选择（message_ids+snippet_ids+window_params）入 TurnPlan.context。
@@ -775,7 +775,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - 材料候选池 config 固定两策略同（E2）。
 
 ### 子决策 7.4 学习状态（推荐）
-- 上下文含 learning_state digest（进度/知识点）；Q2 预置。
+- 上下文含 learning_state digest（进度/知识点）；首版 预置。
 
 ### 子决策 7.5 输出纯引用 + 版本（D4.3/D8.1，已定 2026-11-21）
 - 输出 message_ids+snippet_ids+window_params（引用非内容）；删除指向空。
@@ -783,13 +783,13 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - context_builder_version + 估算器版本随 plan/审计落库（E2 同版本、G8 演进）。
 
 ### 子决策 7.6 摘要（P2，设计）
-- 滚动摘要超窗旧轮→digest；Q2 不实现（I5）；设计喂 B8 长对话答案。
+- 滚动摘要超窗旧轮→digest；首版 不实现（I5）；设计喂 B8 长对话答案。
 
 ### 选定方案（已决策 2026-11-21）
 - 7.1 纯助手（strategy.plan() 调用，无 IO）；executor 装载候选+按引用渲染 prompt；审计存引用。
 - 7.2 token 预算+条数兜底；轮为原子（整轮纳入/排除，排除 partial/未完成轮）；估算器全局唯一（纯、版本固定）；估算 token≠API 实际 usage。
 - 7.3 工具为主、预选≤3；工具取回片段写进 turn_context（审计完整）；纯引用。
-- 7.4 上下文含 learning_state digest（Q2 预置）。
+- 7.4 上下文含 learning_state digest（首版 预置）。
 - 7.5 输出纯引用；turn_context=预选+取回 refs；context_builder_version+估算器版本落审计。
 - 7.6 摘要 P2（I5），仅设计喂 B8。
 
@@ -806,7 +806,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ---
 
-## 实现细化（2026-11-22，Q2 开工，用户拍板）
+## 实现细化（2026-11-22，开工前确认）
 
 > P1–P6 全部采纳 + 三项修正。本节是 D0–D8 的实现粒度补充，不改变上游决策。
 
@@ -814,7 +814,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - **P1 judge_answer=预设答案键**：种子含题库（questions：id/prompt/expected/acceptable/knowledge_point），工具规范化比对→确定可测；模型自判（检查与被检行为同源）弃。
 - **P2 最小 API 扩展**：POST /conversations（建会话+指定策略）、PATCH …/strategy（切换）、GET …/turns/{id}（审计详情）。E2 独立会话/T4 切换/B7 审计可读的前提。
 - **P3 eval=HTTP 驱动真实服务**：全栈证据（SSE/并发闸/幂等）；in-process 绕过 HTTP 层弃。
-- **P4（被修正 1 覆盖）**：T1 改真重启（见下）；T3 仍存储层（题目允许两进程/两连接）。
+- **P4（被修正 1 覆盖）**：T1 改真重启（见下）；T3 仍存储层（两进程或两连接均可验证）。
 - **P5 T5=固定小用例集两跑**（pytest 真实 API）；完整 3–5 用例两跑作交付归档（E6 本体）。
 - **P6 省略 turns.lease_expires_at**：恢复统一走 worker_liveness 心跳新鲜度单权威（D8.7），避免 turn 级 lease 双权威同步；D1.1 字段列表据此收窄。
 
@@ -829,21 +829,21 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 
 ### 修正 3：回收后写入 fencing
 - turns 加 **fence_token**（claim=0；回收 UPDATE 时 +1）。执行器**所有**写路径（终态、部分刷盘、model/tool 审计 append）带条件 `status='running' AND owner_instance=me AND fence_token=claim值`；0 行命中→所有权丢失→中止生成+发 interrupted(reclaimed) 信号，不再写任何行。
-- 动机：stale owner（心跳延迟/暂停后复活）在回收后落最终结果→复活已 interrupted 轮次/污染审计。仅终态守卫在 Q2 状态机下已够，但显式 token 为 2E 重投（轮次合法回 running 换 owner）预留正确性，且使所有权语义显式可测。
+- 动机：stale owner（心跳延迟/暂停后复活）在回收后落最终结果→复活已 interrupted 轮次/污染审计。仅终态守卫在 首版 状态机下已够，但显式 token 为 2E 重投（轮次合法回 running 换 owner）预留正确性，且使所有权语义显式可测。
 - 后果：写路径多一列条件+0 行检测分支；存储层 fencing 单测（回收后 stale 写被拒）。
 
 ### 默认参数（生效，可 env 覆盖）
 心跳 1s/TTL 10s（测试缩短）、drain 60s、busy_timeout 300ms+3 次退避重试、抢槽 poll 150ms(±50% jitter)/超时 30s→409(Retry-After 1–3 随机)、刷盘节流 500ms、窗口 3000 token+20 轮兜底、预选≤3、工具循环上限 8、gunicorn workers=2/graceful_timeout 90s/max_requests 关/不 preload。估算器=字符启发式（CJK≈1 token/字、其余≈4 字符/token）版本固定；实际计量以 API usage 为准。种子主题=初中数学·一元二次方程，题库+材料片段含答案键。
 
-### 模型/端点与命名更新（2026-11-22，用户指令，覆盖 D-model 对应子项）
-- 模型 **qwen3.8-flash**、端点 **https://maas.qianwenaiapi.com/compatible-mode/v1**（OpenAI 兼容协议与适配器设计不变）；密钥 env **API_KEY**（用户指定唯一名，弃 DASHSCOPE_API_KEY/QWEN_API_KEY）。
+### 模型/端点与命名更新（2026-11-22，调整，覆盖 D-model 对应子项）
+- 模型 **qwen3.8-flash**、端点 **https://maas.qianwenaiapi.com/compatible-mode/v1**（OpenAI 兼容协议与适配器设计不变）；密钥 env **API_KEY**（指定唯一名，弃 DASHSCOPE_API_KEY/QWEN_API_KEY）。
 - 代码命名不带 zero：包名 `agent`、env 前缀 `AGENT_`、默认 DB `data/agent.db`；仓库名 Zero 保留（2026-12-13 更名为 AI-Study-Assistant-Chat-Service，见下方「项目更名」）。
 
 ### 评估基线前调优（2026-11-22）
 - explain-first 指令显式化：答错后**必须调用 provide_explanation**、只有用户实际作答后才 judge_answer（禁自问自答）。起因：harness 验证发现模型以纯文本讲解不调行为工具、首轮自问自答→检查失败（D8.4 已接受风险的实例）。
 - 版本处理：官方两跑尚未执行，无已发布基线依赖旧指令，故保持 v1 定稿；两官方 run 使用同一最终版本（E2/E6 一致性不受影响）。此后若再改策略行为则升版本。
 
-### 高峰止血（2026-11-29，用户批准，分钟级改动）
+### 高峰止血（2026-11-29，分钟级改动）
 - **C 锁错优雅化**：`try_claim` 捕 `OperationalError`→返回 busy（槽等待而非 500）；写方法（write_plan/flush/append_*/finalize/reclaim）加 `_locked_retry`（3 次退避 50/100/200ms），耗尽抛 `DbBusyError`→执行器标 `failed(db_busy)` 而非 internal_error；reaper 遇 DbBusy 跳过本周期。
 - **B 止血**：`busy_timeout` 10s→**300ms**（配上述重试）；**心跳挪独立线程+独立连接**（事件循环饱和不再饿死心跳→避免误回收健康轮次）。
 - **E 缓冲淘汰**：终态后 `call_later(30s, channel.discard)`（30s 宽限让在途 SSE 订阅排空终态事件），限高峰内存增长。
@@ -851,10 +851,10 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - **D 去同步化**：Retry-After 固定 1→**1–3 随机**；槽轮询间隔加 ±50% jitter，打散等待者/重试风暴。
 - 仍缺（未做，属 50×）：全局准入/队列削峰、DB off-loop、分页、饱和指标。
 
-### 模型切换（2026-12-02，用户指令）
+### 模型切换（2026-12-02）
 - 生成模型默认 **qwen3.8-flash → deepseek-v4.1-flash**；API_KEY 与端点不变；嵌入模型不变（text-embedding-v3）。历史归档 run 各自记录当时模型（qwen），新 run 记 deepseek；跨模型对比需另跑，不与旧归档混比。
 
-### 项目更名（2026-12-13，用户指令）
+### 项目更名（2026-12-13）
 - 项目名与仓库名由 **Zero** 改为 **AI Study Assistant Chat Service**（仓库 `AI-Study-Assistant-Chat-Service`）；README、需求清单、设计说明与包 docstring 中的项目名同步更新。
 - 代码命名不变：包名 `agent`、env 前缀 `AGENT_`、默认 DB `data/agent.db`、conda 环境 `zero` 均沿用；本次只改对外名称，不改代码、接口、schema 或测试行为。
 

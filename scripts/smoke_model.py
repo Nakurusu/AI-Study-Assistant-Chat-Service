@@ -1,4 +1,4 @@
-"""Real-API smoke: streaming deltas, tool call round-trip, usage (D-model/H6/B7)."""
+"""Real-API smoke: streaming deltas, tool call round-trip, usage (D-model/H5/B7)."""
 from __future__ import annotations
 
 import asyncio

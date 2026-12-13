@@ -19,7 +19,7 @@ class DeltaChannel:
 
     Executor publishes; SSE subscribers consume from an offset. Disconnect
     cancels a subscription only, never the generation task (D2.1). Buffers
-    live for the process lifetime (Q2 scale); a Redis/PG/DB-poll backend can
+    live for the process lifetime (single-machine scale); a Redis/PG/DB-poll backend can
     replace this class without touching the executor (2A->2B/2C).
     """
 
