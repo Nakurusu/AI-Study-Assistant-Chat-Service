@@ -25,11 +25,15 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from agent.config import Settings
+from agent.context import ContextBuilder, StrategyConfig
 from agent.embedder import OpenAICompatEmbedder
+from agent.executor import candidates_from_hits
 from agent.indexer import build_index
 from agent.retriever import Retriever
 from agent.storage import Repo, load_seed
 from tests.server import Server, create_conversation, run_stream
+
+RETRIEVAL_PROBE_K = 5  # recall / MRR depth for retrieval_gold queries
 
 
 def build_snapshot(seed_path, cases_path, out_path, embedder, hmac_key: str = "agent-seed-v1") -> Path:
@@ -56,6 +60,70 @@ def _latency_ms(turn: dict) -> int | None:
     start = datetime.fromisoformat(turn["started_at"])
     end = datetime.fromisoformat(turn["finished_at"])
     return int((end - start).total_seconds() * 1000)
+
+
+def gold_titles(item: dict) -> list[str]:
+    """Relevant material titles of one retrieval_gold entry; empty = negative query
+    (no answer in the corpus). `gold_title` is the single-title form."""
+    if "gold_titles" in item:
+        return list(item["gold_titles"])
+    return [item["gold_title"]] if item.get("gold_title") else []
+
+
+def _titles_by_id(repo: Repo, hits: list) -> dict[str, str]:
+    names = {c["id"]: json.loads(c["meta"]).get("title") for c in repo.get_chunks_by_ids([h.chunk_id for h in hits])}
+    return {h.chunk_id: names[h.chunk_id] for h in hits if h.chunk_id in names}
+
+
+async def probe_retrieval(repo: Repo, retriever: Retriever, topic: str, gold: list[dict],
+                          top_k: int, cap: int) -> dict:
+    """Offline retrieval metrics on the shared index (no model call).
+
+    recall / MRR@k over gold titles, the same recall for the preselected set
+    (what actually reaches the system prompt), and the top-1 cosine of positive
+    vs negative queries. Negatives have no gold and no threshold exists yet, so
+    they still return k hits; the positive/negative gap is the calibration data
+    for a future relevance threshold.
+    """
+    positives = [g for g in gold if gold_titles(g)]
+    negatives = [g for g in gold if not gold_titles(g)]
+    recall = mrr = preselect_recall = 0.0
+    pos_top: list[float] = []
+    neg_top: list[float] = []
+    for g in positives:
+        hits = await retriever.retrieve(topic, g["query"], top_k=top_k)
+        titles = _titles_by_id(repo, hits)
+        want = gold_titles(g)
+        ranked = [titles[h.chunk_id] for h in hits[:RETRIEVAL_PROBE_K] if h.chunk_id in titles]
+        recall += len([t for t in want if t in ranked]) / len(want)
+        rank = next((i for i, t in enumerate(ranked) if t in want), None)
+        mrr += 1.0 / (rank + 1) if rank is not None else 0.0
+        selected = ContextBuilder().build(
+            g["query"], [], candidates_from_hits(repo, hits), StrategyConfig(preselect_cap=cap),
+        ).snippet_ids
+        preselect_recall += len([t for t in want if t in [titles.get(sid) for sid in selected]]) / len(want)
+        if hits:
+            pos_top.append(hits[0].vec_score)
+    for g in negatives:
+        hits = await retriever.retrieve(topic, g["query"], top_k=top_k)
+        if hits:
+            neg_top.append(hits[0].vec_score)
+
+    def avg(scores: list[float]) -> float | None:
+        return round(sum(scores) / len(scores), 3) if scores else None
+
+    return {
+        "k": RETRIEVAL_PROBE_K,
+        "top_k": top_k,
+        "preselect_cap": cap,
+        "positives": len(positives),
+        "negatives": len(negatives),
+        "recall_at_k": round(recall / len(positives), 3) if positives else None,
+        "mrr_at_k": round(mrr / len(positives), 3) if positives else None,
+        "preselect_recall": round(preselect_recall / len(positives), 3) if positives else None,
+        "positive_top_cos_avg": avg(pos_top),
+        "negative_top_cos_avg": avg(neg_top),
+    }
 
 
 def run_checks(strategy: str, turn_index: int, tool_calls: list[dict], enabled: set[str]) -> list[dict]:
@@ -288,22 +356,21 @@ def run_eval(
                     print(f"[{run_id}] {arm['strategy']} {case['case_id']} t{turn_index}: "
                           f"{turn['status']} tools={[t['tool_name'] for t in tool_calls]}")
         gold = checks_doc.get("retrieval_gold", [])
-        recall = None
+        recall = probe = None
         if gold:
             emb = OpenAICompatEmbedder(settings)
-            retr = Retriever(marker_repo, emb, top_k=5)
+            retr = Retriever(marker_repo, emb, top_k=RETRIEVAL_PROBE_K)
 
-            async def _probe() -> int:
-                hitn = 0
-                for g in gold:
-                    hits = await retr.retrieve(topic, g["query"], top_k=5)
-                    chunks = marker_repo.get_chunks_by_ids([h.chunk_id for h in hits])
-                    titles = [json.loads(c["meta"]).get("title") for c in chunks]
-                    if g["gold_title"] in titles:
-                        hitn += 1
-                await emb.close()
-                return hitn
-            recall = round(asyncio.run(_probe()) / len(gold), 3)
+            async def _probe() -> dict:
+                try:
+                    return await probe_retrieval(
+                        marker_repo, retr, topic, gold,
+                        top_k=max(settings.retrieve_top_k, RETRIEVAL_PROBE_K),
+                        cap=settings.preselect_cap)
+                finally:
+                    await emb.close()  # same loop that used it (httpx client is loop-bound)
+            probe = asyncio.run(_probe())
+            recall = probe["recall_at_k"]
         marker_repo.finish_eval_run(run_id)
         marker_repo.close()
     finally:
@@ -322,6 +389,7 @@ def run_eval(
         "chunker_version": idx["chunker_version"],
         "embedder_version": idx["embedder_version"],
         "recall_at_k": recall,
+        "retrieval_probe": probe,
         "case_ids": [c["case_id"] for c in cases],
         "started_at": started,
         "finished_at": _now(),

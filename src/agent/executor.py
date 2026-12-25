@@ -41,6 +41,14 @@ def _candidate(chunk: dict) -> dict:
             "keywords": m.get("keywords", [])}
 
 
+def candidates_from_hits(repo: Repo, hits: list) -> list[dict]:
+    """Retrieval hits -> material candidates in fused-rank order with the fused
+    score attached, so the pure ContextBuilder can preselect by rank (D7.3)
+    instead of re-scoring keywords against the user message."""
+    by_id = {c["id"]: _candidate(c) for c in repo.get_chunks_by_ids([h.chunk_id for h in hits])}
+    return [{**by_id[h.chunk_id], "score": h.score} for h in hits if h.chunk_id in by_id]
+
+
 def render_prompt(plan: TurnPlan, plan_input: PlanInput) -> list[dict]:
     """Render the model context from pure references (D7.1); dangling refs skip gracefully."""
     system = plan.instructions
@@ -127,7 +135,7 @@ async def run_turn(deps: ExecutorDeps, turn: dict) -> None:
             hits = await deps.retriever.retrieve(
                 topic, user_message, top_k=settings.retrieve_top_k, turn_id=turn_id,
                 conversation_id=conv["id"], source="preselect", pinned_version=pinned)
-            candidates = [_candidate(c) for c in repo.get_chunks_by_ids([h.chunk_id for h in hits])]
+            candidates = candidates_from_hits(repo, hits)
         else:
             repo.record_retrieval_event(topic, user_message, [], "preselect", turn_id, conv["id"],
                                         None, degraded=True)

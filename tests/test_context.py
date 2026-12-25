@@ -74,6 +74,31 @@ def test_preselect_keywords_json_string_and_title_boost():
     ]
     sel = ContextBuilder().build("判别式是什么", [], materials, StrategyConfig())
     assert sel.snippet_ids == ["sA"]
+    assert sel.window_params["material_ranking"] == "keyword"
+
+
+def test_preselect_by_retrieval_rank():
+    # executor path: candidates carry the retriever's fused score (rank order, not list order)
+    materials = [
+        {"id": "s0", "title": "求根公式", "content": "x", "keywords": ["求根公式"], "score": 0.032},
+        {"id": "s1", "title": "韦达定理", "content": "x", "keywords": ["韦达"], "score": 0.031},
+        {"id": "s2", "title": "配方法", "content": "x", "keywords": ["配方"], "score": 0.030},
+        {"id": "s3", "title": "常见错误", "content": "x", "keywords": ["常见错误"], "score": 0.029},
+    ]
+    config = StrategyConfig(preselect_cap=3)
+    # the user used no preset keyword: the keyword rule would preselect nothing
+    sel = ContextBuilder().build("怎么解 x²−5x+6=0？", [], materials, config)
+    assert sel.snippet_ids == ["s0", "s1", "s2"]
+    assert sel.window_params["material_ranking"] == "retrieval"
+    shuffled = [materials[3], materials[0], materials[2], materials[1]]
+    assert ContextBuilder().build("怎么解", [], shuffled, config).snippet_ids == ["s0", "s1", "s2"]
+    # keyword hits do not re-rank: the fused score already accounts for them
+    assert ContextBuilder().build("韦达定理", [], materials, config).snippet_ids == ["s0", "s1", "s2"]
+    # a candidate without a score (keyword degrade path) keeps the keyword rule for the set
+    mixed = materials[:2] + [{"id": "s2", "title": "配方法", "content": "x", "keywords": ["配方"]}]
+    sel = ContextBuilder().build("配方法怎么做", [], mixed, config)
+    assert sel.snippet_ids == ["s2"]
+    assert sel.window_params["material_ranking"] == "keyword"
 
 
 def test_history_excludes_unfinished_turns(db_path):

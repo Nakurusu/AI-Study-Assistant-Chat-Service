@@ -104,10 +104,10 @@ SSE 事件：`turn_started` / `delta` / `tool` / 终止事件 `done`（completed
 - **单一权威**：`documents`(原文元数据) → `chunks`(UUID 主键 + `UNIQUE(doc,chunker_version,seq)`，旧版本保留供历史引用)；legacy material_snippets 已移除。
 - **嵌入**：`EmbedderClient` seam，默认 OpenAI-compat API（`AGENT_EMBED_MODEL`/`AGENT_EMBED_DIM`），float32 LE + L2 归一（cosine≡点积）、维度不一致拒绝入库。
 - **索引**：`index_meta`(版本/状态) + `index_entries`(成员表)；单事务原子换版；`index_builds` 记 embed_status/进度，**可续跑**（已 embed 跳过）；旧版本保留到无在途 pin 再 GC。
-- **检索**：`Retriever` = 归一化向量点积(numpy) + 关键词/子串，RRF 融合；**租户=topic_id** 全程 scoped；每查询读 DB ready 版本、缓存按 (topic,version) 失效（跨 worker 不偏斜）；在途轮次 pin 版本；`retrieval_events` 审计。
-- **集成**：executor 装载候选经 Retriever（两策略同池保 E2）；`query_material` 轮中反应式检索；plan/turn_context 存 **chunk 纯引用**；无 ready index 降级关键词 + `retrieval_degraded`（**评估强制 ready 禁降级**）。
+- **检索**：`Retriever` = 归一化向量点积(numpy) + 关键词/子串，RRF 融合（**关键词路只给命中的块排名**，0 分块不拿名次；正文完全相同的块只返回一条）；**租户=topic_id** 全程 scoped；每查询读 DB ready 版本、缓存按 (topic,version) 失效（跨 worker 不偏斜）；在途轮次 pin 版本；`retrieval_events` 审计。
+- **集成**：executor 装载候选经 Retriever（两策略同池保 E2），候选带融合分、**预选按检索名次取 ≤3**（`cb-v2`；无分数的降级候选仍走关键词匹配）；`query_material` 轮中反应式检索，**已在上下文中的片段只回标题不重复正文**（跨预选/多次工具调用去重）；plan/turn_context 存 **chunk 纯引用**；无 ready index 降级关键词 + `retrieval_degraded`（**评估强制 ready 禁降级**）。
 - **擦除**：删 doc = tombstone + **purge 派生**(chunks/embeddings/entries 全版本) + 触发重建 bump index_version；删话题级联 + cancel 在途；历史引用解析为空。
-- **评估**：`scripts/make_eval_snapshot.py` 构建一次 → `eval/harness.py --snapshot` 两跑拷贝同快照（同 index_version、不重 embed）；检查含 retrieval_hit/grounding + recall@k。
+- **评估**：`scripts/make_eval_snapshot.py` 构建一次 → `eval/harness.py --snapshot` 两跑拷贝同快照（同 index_version、不重 embed）；检查含 retrieval_hit/grounding；`retrieval_gold`（checks_version 2）含**不含关键词的口语问法与负例**，离线探针输出 recall@5 / MRR@5 / 预选召回 + 正负例 top-1 余弦（阈值标定用），见 summary 的 `retrieval_probe`。
 
 ```bash
 python scripts/make_eval_snapshot.py --out eval/snapshot.db   # 构建共享索引快照（真实嵌入）
@@ -119,7 +119,9 @@ python eval/harness.py --snapshot eval/snapshot.db            # 从快照跑评�
 | 项 | seam | 现状 |
 |---|---|---|
 | 上传 + PDF/DOCX 解析 | ingestion pipeline | P0 预置走同管线；上传 API/解析未做 |
-| 重排 rerank | Retriever 融合后插槽 | 未做（top-k 后策略预选≤3） |
+| 重排 rerank | Retriever 融合后插槽 | 未做（top-k 后策略预选≤3；语料仍为 tiny corpus，先建评估集） |
+| 相关性阈值 / 动态 k | Retriever 截断处 + 预选 | 未做：恒返回 top-k、预选填满 cap；负例 top-1 余弦已由评估采集，待标定后再定阈值 |
+| 近重复 / 相邻块重叠去重 | Retriever 融合后 | 现为正文完全相同 + 跨来源去重；重叠文本去重随 chunk-v2 接入 |
 | BM25 | Retriever 关键词路 | 现为子串/keyword_score；分词器定了再上 |
 | sqlite-vec / pgvector / 外部向量库 | Retriever + Repo | 现为 numpy 暴力；换实现只改注入 |
 | 索引队列/独立索引服务 | indexer/start_build_thread | 现为后台线程；规模化换队列 |
@@ -140,6 +142,7 @@ python -m pytest tests -m real_api         # 真实 API 验收
 | 并发写入 | `test_storage.py::test_t3_two_processes / _two_connections_race` | 两进程 + 两独立连接（存储层） |
 | 策略切换/回退 | `test_real_api.py::test_t4_*` + `test_strategies.py` | 故障注入 app（仅注册 API 扩展）+ 单元 |
 | 评估重复 | `test_eval_t5.py::test_t5_repeatable_eval` | harness 同配置两跑（真实 API） |
+| 检索链路 | `test_executor_rag.py` + `test_retriever.py` / `test_tools.py` / `test_context.py` | 剧本模型跑真实执行器循环（预选按名次、工具去重，无网络）+ 融合/去重/预选单元 |
 
 另有 fencing 拒绝、幂等、owner 感知回收、上下文窗口、工具判定等单元/存储测试。
 

@@ -10,7 +10,7 @@ import json
 from dataclasses import asdict, dataclass, field
 
 ESTIMATOR_VERSION = "est-v1"
-CONTEXT_BUILDER_VERSION = "cb-v1"
+CONTEXT_BUILDER_VERSION = "cb-v2"
 PLAN_SCHEMA_VERSION = 1
 
 
@@ -65,6 +65,8 @@ class PlanInput:
     user_message: str
     history: list[HistoryTurn]
     learning_digest: dict | None
+    # Retrieval candidates in rank order; a numeric "score" marks the
+    # retrieval-ranked path (see ContextBuilder.build).
     material_candidates: list[dict]
     question_bank: list[dict]
     conversation_meta: dict
@@ -99,8 +101,10 @@ class ContextBuilder:
     Window: token budget with turn-count backstop, turn-atomic (whole
     user/assistant pairs in or out), newest first. Candidates must already be
     completed turns (executor loads them; partial/unfinished never enter).
-    Materials: keyword scoring, preselect <= cap; reactive tool fetch is the
-    primary path (D7.3).
+    Materials: retrieval-ranked candidates (score attached by the executor) are
+    preselected <= cap in rank order; candidates without a score (keyword
+    degrade path) use keyword scoring against the user message. Reactive tool
+    fetch remains the primary path (D7.3).
     """
 
     version = CONTEXT_BUILDER_VERSION
@@ -125,16 +129,25 @@ class ContextBuilder:
         selected.reverse()
         message_ids = [mid for t in selected for mid in (t.user_message_id, t.assistant_message_id)]
 
-        scored: list[tuple[int, str]] = []
-        for m in materials:
-            keywords = m["keywords"]
-            if isinstance(keywords, str):
-                keywords = json.loads(keywords)
-            score = keyword_score(keywords, m.get("title"), user_message)
-            if score > 0:
-                scored.append((-score, m["id"]))
-        scored.sort()
-        snippet_ids = [sid for _, sid in scored[:config.preselect_cap]]
+        if materials and all(isinstance(m.get("score"), (int, float)) for m in materials):
+            # Retrieval-ranked path: trust the retriever's fused order (vector +
+            # keyword) instead of re-scoring keywords, which dropped every
+            # semantically-matched chunk whenever the user used no preset keyword.
+            ranked = sorted(materials, key=lambda m: -m["score"])
+            snippet_ids = [m["id"] for m in ranked[:config.preselect_cap]]
+            material_ranking = "retrieval"
+        else:
+            scored: list[tuple[int, str]] = []
+            for m in materials:
+                keywords = m["keywords"]
+                if isinstance(keywords, str):
+                    keywords = json.loads(keywords)
+                score = keyword_score(keywords, m.get("title"), user_message)
+                if score > 0:
+                    scored.append((-score, m["id"]))
+            scored.sort()
+            snippet_ids = [sid for _, sid in scored[:config.preselect_cap]]
+            material_ranking = "keyword"
 
         return ContextSelection(
             message_ids=message_ids,
@@ -145,5 +158,6 @@ class ContextBuilder:
                 "selected_turns": len(selected),
                 "estimated_tokens": used,
                 "estimator_version": ESTIMATOR_VERSION,
+                "material_ranking": material_ranking,
             },
         )

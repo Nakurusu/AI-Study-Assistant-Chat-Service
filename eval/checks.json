@@ -1,5 +1,5 @@
 {
-  "checks_version": 1,
+  "checks_version": 2,
   "arms": [
     {"strategy": "explain-first", "version": 1, "user": "u-eval-a"},
     {"strategy": "practice-first", "version": 1, "user": "u-eval-b"}
@@ -44,6 +44,16 @@
   "retrieval_gold": [
     {"query": "韦达定理 两根之和 两根之积", "gold_title": "韦达定理"},
     {"query": "判别式 实数根 情况", "gold_title": "判别式"},
-    {"query": "因式分解 十字相乘", "gold_title": "因式分解法"}
+    {"query": "因式分解 十字相乘", "gold_title": "因式分解法"},
+    {"query": "怎么判断一个式子是不是一元二次方程？", "gold_titles": ["一般式与定义"], "note": "口语问法，不含预置关键词"},
+    {"query": "不解方程能知道两个根加起来是多少吗？", "gold_titles": ["韦达定理"], "note": "口语问法，不含预置关键词"},
+    {"query": "怎么解 x²−5x+6=0？", "gold_titles": ["求根公式", "因式分解法"], "note": "口语问法，不含预置关键词"},
+    {"query": "那 x²+x+1=0 也能这样分解吗？", "gold_titles": ["判别式", "因式分解法"], "note": "追问；能否分解取决于 Δ<0"},
+    {"query": "x²−5x=−6 两边加 25/4 对吗？", "gold_titles": ["配方法"], "note": "验算步骤，不含预置关键词"},
+    {"query": "为什么 b=−5 的时候 −b 是 5？", "gold_titles": ["常见错误", "求根公式"], "note": "符号疑问，不含预置关键词"},
+    {"query": "我不知道自己哪里做错了", "gold_titles": ["常见错误"], "note": "无术语"},
+    {"query": "谢谢老师", "gold_titles": [], "note": "负例：语料中没有答案"},
+    {"query": "今天天气怎么样", "gold_titles": [], "note": "负例：与话题无关"},
+    {"query": "帮我订一张去北京的机票", "gold_titles": [], "note": "负例：与话题无关"}
   ]
 }

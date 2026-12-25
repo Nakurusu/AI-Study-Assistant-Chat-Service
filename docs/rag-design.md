@@ -91,3 +91,14 @@ schema/数据模型 → EmbedderClient+chunker → 可续跑构建+原子换版 
 | D9.7 / #25 测试+回归 | ✅ | tests/test_rag_*.py、test_eval_snapshot.py、test_eval_t5.py(快照)；72 绿 |
 
 **P1 留 seam（未实现）**：上传+PDF/DOCX 解析（ingestion pipeline 口）、rerank（Retriever 融合后插槽）、BM25（关键词路，现子串）、sqlite-vec/pgvector/外部向量库（Retriever+Repo 注入）、索引队列/独立服务（indexer 口）、饱和指标/分页（API 口）。均只留接口/配置口，不预造实现。
+
+## 十二、检索链路修正（2026-12-22）
+
+审计 P0 检索链路后做的四项修正，均无新依赖；rerank 仍留 P1（语料 7 块属 tiny corpus，先建评估集）。
+
+1. **RRF 只给命中块关键词名次**（retriever）：原实现对全部块排关键词名次，0 分块照样贡献 `1/(60+rank)`，并列按 chunk_id（uuid4）字典序——无关键词命中时融合排序被随机 id 顺序污染（实测向量最差的块排到第 2）。现 kw=0 不进关键词路；关键词并列按向量序。另：正文完全相同的块沿融合序只留最好的一条。
+2. **预选按检索名次取**（executor `candidates_from_hits` + `ContextBuilder` cb-v2）：原预选对候选再做 `keyword_score>0` 门槛，用户话里没有预置关键词时向量召回的块全部出局（12 个评估 turn 中 3 个预选为空）。现 executor 把融合分挂到候选，ContextBuilder 按分取 ≤cap（仍纯函数，仍只依赖 user_message+index，保 E2）；无分数的降级候选（`_keyword_fallback`）保留关键词规则。`window_params.material_ranking` 记录走了哪条路。
+3. **跨来源去重**（`query_material`）：工具读本轮 `turn_context`（预选 + 之前工具结果），已在上下文中的片段只回 `already_in_context`（id+title），正文只发一次；返回保持检索名次（原按 DB 返回序）。`snippet_refs`/tool 行只记实际下发正文的片段。
+4. **评估集扩充**（checks.json checks_version 2）：`retrieval_gold` 3 → 13 条，加入不含关键词的口语问法/追问（`gold_titles` 支持多答案）与 3 条负例（`gold_titles: []`）。`probe_retrieval` 输出 recall@5 / MRR@5 / 预选召回 + 正负例 top-1 余弦（summary `retrieval_probe`）。
+
+**未做 / 已知取舍**：无相关性阈值——预选恒填满 cap（原来关键词命中的轮次只给 1 条，现在给满 3 条，第 2、3 条的相关性取决于真实向量质量）；阈值等负例余弦数据标定后再定。关键词路对 chunk-v1（meta 仅 section）仍为 0 分，接真实文档前需改。retrieval_events 仍只记 RRF 分。

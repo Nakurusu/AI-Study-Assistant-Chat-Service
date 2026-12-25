@@ -89,7 +89,7 @@ class Tool(ABC):
 
 class QueryMaterialTool(Tool):
     name = "query_material"
-    description = "按关键词查询本话题预置学习材料片段，返回最相关的至多 3 条片段内容。"
+    description = "按关键词查询本话题预置学习材料片段，返回最相关的至多 3 条片段内容；已在上下文中的片段只列标题，不重复正文。"
     parameters = {
         "type": "object",
         "properties": {"query": {"type": "string", "description": "查询关键词"}},
@@ -104,14 +104,23 @@ class QueryMaterialTool(Tool):
                 topic, query, top_k=3, turn_id=ctx.turn_id,
                 conversation_id=ctx.conversation["id"], source="tool",
                 pinned_version=ctx.index_version)
-            chunks = ctx.repo.get_chunks_by_ids([h.chunk_id for h in hits])
+            by_id = {c["id"]: c for c in ctx.repo.get_chunks_by_ids([h.chunk_id for h in hits])}
+            chunks = [by_id[h.chunk_id] for h in hits if h.chunk_id in by_id]  # retriever rank order
         else:
             chunks = _keyword_fallback(ctx.repo, topic, query)
-        refs = [c["id"] for c in chunks]
+        # Dedup against what the model already holds this turn: preselected
+        # snippets plus earlier tool results, both recorded in turn_context.
+        in_context = {c["snippet_id"] for c in ctx.repo.get_turn_context(ctx.turn_id)}
+        new = [c for c in chunks if c["id"] not in in_context]
+        seen = [c for c in chunks if c["id"] in in_context]
+        refs = [c["id"] for c in new]
         payload = {"snippets": [{"id": c["id"], "title": _meta(c).get("title", ""), "content": c["text"]}
-                                for c in chunks]}
-        if not chunks:
-            payload["note"] = "无匹配片段，可换关键词重试"
+                                for c in new]}
+        if seen:
+            payload["already_in_context"] = [{"id": c["id"], "title": _meta(c).get("title", "")}
+                                             for c in seen]
+        if not new:
+            payload["note"] = "相关片段已在上下文中" if seen else "无匹配片段，可换关键词重试"
         return ToolResult(content=_json(payload), result_ref=refs, snippet_refs=refs)
 
 

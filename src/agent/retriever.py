@@ -4,7 +4,9 @@ Vectors are L2-normalized at write, so cosine == dot product (numpy). Tenant =
 topic_id scoping on every query. Cross-worker safety: the ready index_version is
 read from DB each call; an in-process cache keyed by (topic, version) is
 invalidated whenever the DB version differs. In-flight turns may pin a version.
-BM25 / sqlite-vec are seams left for later (not implemented).
+Only keyword hits enter the keyword leg of the fusion; chunks with identical
+text are returned once. BM25 / sqlite-vec are seams left for later (not
+implemented).
 """
 from __future__ import annotations
 
@@ -94,13 +96,28 @@ class Retriever:
             kw_scores.append(keyword_score(meta.get("keywords", []), meta.get("title"), query))
 
         vec_rank = np.argsort(-vec_scores)
-        kw_rank = sorted(range(len(kw_scores)), key=lambda i: -kw_scores[i])
+        # Keyword leg ranks only chunks with a keyword hit. A zero-score chunk
+        # must not earn a rank: its fused score would then depend on chunk-id
+        # order (ties) and rival the vector signal. Keyword ties -> vector order.
+        kw_rank = sorted((i for i, s in enumerate(kw_scores) if s > 0),
+                         key=lambda i: (-kw_scores[i], -float(vec_scores[i])))
         fused: dict[int, float] = {}
         for rank, i in enumerate(vec_rank):
             fused[int(i)] = fused.get(int(i), 0.0) + 1.0 / (RRF_K + rank + 1)
         for rank, i in enumerate(kw_rank):
             fused[i] = fused.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
-        order = sorted(fused, key=lambda i: -fused[i])[:k]
+        # Identical chunk text is deduplicated (it only wastes context): walk the
+        # fused order (stable on vector rank) and keep the best-ranked copy.
+        order: list[int] = []
+        seen_text: set[str] = set()
+        for i in sorted(fused, key=lambda i: -fused[i]):
+            text = entry["chunks"][entry["ids"][i]]["text"]
+            if text in seen_text:
+                continue
+            seen_text.add(text)
+            order.append(i)
+            if len(order) >= k:
+                break
 
         hits = [RetrievalHit(chunk_id=entry["ids"][i], score=fused[i],
                              vec_score=float(vec_scores[i]), kw_score=kw_scores[i]) for i in order]

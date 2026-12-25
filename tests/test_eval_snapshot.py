@@ -8,7 +8,7 @@ import shutil
 from agent.embedder import FakeEmbedder
 from agent.retriever import Retriever
 from agent.storage import Repo
-from eval.harness import build_snapshot
+from eval.harness import build_snapshot, gold_titles, probe_retrieval
 from tests.server import SEED_PATH
 
 CASES = SEED_PATH.parent.parent / "eval" / "cases.json"
@@ -42,14 +42,34 @@ def test_recall_probe_on_snapshot(tmp_path):
     repo = Repo(snap)
     gold = json.loads((SEED_PATH.parent.parent / "eval" / "checks.json").read_text())["retrieval_gold"]
     retr = Retriever(repo, FakeEmbedder(dim=8), top_k=5)
-    hitn = 0
-    for g in gold:
-        hits = asyncio.run(retr.retrieve("t-quadratic", g["query"], top_k=5))
-        titles = [json.loads(c["meta"]).get("title") for c in repo.get_chunks_by_ids([h.chunk_id for h in hits])]
-        if g["gold_title"] in titles:
-            hitn += 1
-    assert hitn == len(gold)  # keyword signal guarantees gold in top-5 on preset
+
+    async def probe(items):
+        return await probe_retrieval(repo, retr, "t-quadratic", items, top_k=8, cap=3)
+
+    # gold whose query carries the keyword: the keyword leg ranks the gold chunk first
+    keyword_gold = [g for g in gold if "gold_title" in g]
+    exact = asyncio.run(probe(keyword_gold))
+    assert exact["recall_at_k"] == exact["mrr_at_k"] == exact["preselect_recall"] == 1.0
+    assert exact["negatives"] == 0
+
+    # the full set adds colloquial positives (vectors decide: random under FakeEmbedder)
+    # and negatives (no gold: still return k hits, only their top cosine is reported)
+    full = asyncio.run(probe(gold))
+    assert full["positives"] + full["negatives"] == len(gold)
+    assert full["negatives"] == sum(1 for g in gold if not gold_titles(g)) == 3
+    assert 0.0 <= full["recall_at_k"] <= 1.0 and 0.0 <= full["mrr_at_k"] <= 1.0
+    assert 0.0 <= full["preselect_recall"] <= 1.0
+    assert -1.0 <= full["positive_top_cos_avg"] <= 1.0
+    assert -1.0 <= full["negative_top_cos_avg"] <= 1.0
+    assert (full["k"], full["top_k"], full["preselect_cap"]) == (5, 8, 3)
     repo.close()
+
+
+def test_gold_titles_single_list_and_negative():
+    assert gold_titles({"query": "q", "gold_title": "A"}) == ["A"]
+    assert gold_titles({"query": "q", "gold_titles": ["A", "B"]}) == ["A", "B"]
+    assert gold_titles({"query": "q", "gold_titles": []}) == []  # negative query
+    assert gold_titles({"query": "q", "gold_title": None}) == []
 
 
 def test_no_index_means_not_ready(tmp_path):

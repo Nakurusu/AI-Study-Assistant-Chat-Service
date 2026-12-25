@@ -54,6 +54,57 @@ def test_query_material_via_retriever(repo):
     assert res.snippet_refs == [s["id"] for s in payload["snippets"]]
 
 
+def _turn_with_preselect(repo, titles: list[str], retriever=None, version=None) -> ToolContext:
+    """A running turn whose plan preselected the given preset materials (turn_context rows)."""
+    by_title = {json.loads(c["meta"])["title"]: c["id"]
+                for c in repo.list_topic_chunks("t-quadratic", "preset-v1")}
+    turn = repo.try_claim("c-demo", "提问", "inst-A", "explain-first", 1)["turn"]
+    assert repo.write_plan(turn["id"], "inst-A", 0, actual_strategy="explain-first", actual_version=1,
+                           fallback_reason=None, plan_doc={}, plan_schema_version=1,
+                           context_builder_version="cb-v2",
+                           preselected_snippets=[by_title[t] for t in titles])
+    return ToolContext(repo=repo, conversation=repo.get_conversation("c-demo"), turn_id=turn["id"],
+                       owner="inst-A", fence=0, retriever=retriever, index_version=version)
+
+
+def test_query_material_dedups_snippets_already_in_context(repo):
+    asyncio.run(build_index(repo, FakeEmbedder(dim=8), "t-quadratic"))
+    r = Retriever(repo, FakeEmbedder(dim=8), top_k=3)
+    tool = default_tool_registry().get("query_material")
+    ctx = _turn_with_preselect(repo, ["判别式"], retriever=r, version=1)
+
+    res = asyncio.run(tool.execute({"query": "判别式 实数根"}, ctx))
+    payload = json.loads(res.content)
+    returned = [s["id"] for s in payload["snippets"]]
+    preselected = repo.get_turn_context(ctx.turn_id)[0]["snippet_id"]
+    hits = asyncio.run(r.retrieve("t-quadratic", "判别式 实数根", top_k=3))
+    assert hits[0].chunk_id == preselected  # the best match is the one already in the prompt
+    assert preselected not in returned  # ...so its text is not sent twice
+    assert [s["id"] for s in payload["already_in_context"]] == [preselected]
+    assert all("content" not in s for s in payload["already_in_context"])
+    assert res.snippet_refs == returned
+    assert returned == [h.chunk_id for h in hits if h.chunk_id != preselected]  # retriever rank order
+
+    # the executor records delivered refs as tool rows: a second call must not repeat them either
+    assert repo.add_context_snippets(ctx.turn_id, "inst-A", 0, res.snippet_refs)
+    again = json.loads(asyncio.run(tool.execute({"query": "判别式 实数根"}, ctx)).content)
+    assert again["snippets"] == [] and again["note"] == "相关片段已在上下文中"
+    assert len(again["already_in_context"]) == len(hits)
+    rows = {(row["source"], row["snippet_id"]) for row in repo.get_turn_context(ctx.turn_id)}
+    assert ("tool", preselected) not in rows  # preselected chunk is never recorded as tool-fetched
+    assert {sid for source, sid in rows if source == "tool"} == set(res.snippet_refs)
+
+
+def test_query_material_keyword_degrade_dedups_too(repo):
+    tool = default_tool_registry().get("query_material")
+    ctx = _turn_with_preselect(repo, ["韦达定理"])
+    res = asyncio.run(tool.execute({"query": "韦达定理 两根之和"}, ctx))
+    payload = json.loads(res.content)
+    assert payload["snippets"] == [] and res.snippet_refs == []
+    assert payload["note"] == "相关片段已在上下文中"
+    assert [s["title"] for s in payload["already_in_context"]] == ["韦达定理"]
+
+
 def test_ask_question_valid_and_invalid(repo):
     tool = default_tool_registry().get("ask_question")
     ok = asyncio.run(tool.execute({"question_id": "q-disc-01", "question_text": "Δ 是多少？"}, _ctx(repo)))

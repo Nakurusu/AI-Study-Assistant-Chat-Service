@@ -773,6 +773,7 @@ PG 真实角色（不止写吞吐）：MVCC 并发写去单写者天花板 + **�
 - **工具取回的片段也必须写进 turn_context**（否则审计不完整）：turn_context = 预选片段 refs + 工具取回片段 refs（执行中累积），覆盖模型实际看到的全部上下文。
 - 仍纯引用（D4.3）：取回片段记 ref 非内容，删除指向空。
 - 材料候选池 config 固定两策略同（E2）。
+- **修订（2026-12-22，cb-v2）**：预选排序依据由"关键词匹配用户话"改为 Retriever 融合名次——executor 把融合分挂到候选，ContextBuilder 按分取 ≤cap（仍纯、仍只依赖 user_message+index）；关键词匹配仅保留为无索引降级路径。动机与数据见 rag-design 十二。
 
 ### 子决策 7.4 学习状态（推荐）
 - 上下文含 learning_state digest（进度/知识点）；首版 预置。
