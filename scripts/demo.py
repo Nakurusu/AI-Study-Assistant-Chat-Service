@@ -1,16 +1,20 @@
 """Narrated end-to-end demo for presentation.
 
 Self-managed temp DB + dedicated uvicorn subprocess (never touches your data).
-Runs a scripted conversation showcasing: strategy probe gate, wrong-answer
-judge+explain tool loop, history/audit two-block read, explicit cancel,
-disconnect-background-continue, and strategy switch. Real model API.
+Opens with a RAG retrieval scene, then runs a scripted conversation showing:
+strategy probe gate, wrong-answer judge+explain tool loop, history/audit
+two-block read, explicit cancel, disconnect-background-continue, and strategy
+switch. Real model API.
 
 Usage: python scripts/demo.py
 """
 from __future__ import annotations
 
+import json
+import sqlite3
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +48,51 @@ def trace(a: dict) -> str:
     return " → ".join(f"{k}:{n}" for _, k, n in items)
 
 
+def _read_only(db: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def wait_index(db: Path, timeout: float = 60.0) -> dict | None:
+    """The service builds the topic index in the background (a real embedding call);
+    the first turn must not race it or it degrades to keyword-only retrieval."""
+    deadline = time.monotonic() + timeout
+    while True:
+        con = _read_only(db)
+        try:
+            row = con.execute(
+                "SELECT topic_id, index_version FROM index_meta WHERE status='ready' "
+                "ORDER BY index_version DESC LIMIT 1").fetchone()
+            if row:
+                n = con.execute("SELECT COUNT(*) FROM index_entries WHERE topic_id=? AND index_version=?",
+                                (row["topic_id"], row["index_version"])).fetchone()[0]
+                return {"version": row["index_version"], "chunks": n}
+        finally:
+            con.close()
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(0.2)
+
+
+def retrieval_facts(db: Path, a: dict) -> dict:
+    """What retrieval did for one turn, straight from the audit tables: the plan's
+    preselected chunk ids (rank order), retrieval_events, and chunk titles."""
+    pre_ids = ((a.get("plan_doc") or {}).get("context") or {}).get("snippet_ids", [])
+    con = _read_only(db)
+    try:
+        titles = {r["id"]: json.loads(r["meta"]).get("title", "")
+                  for r in con.execute("SELECT id, meta FROM chunks")}
+        events = [dict(r) for r in con.execute(
+            "SELECT source, degraded, index_version, top_k FROM retrieval_events "
+            "WHERE turn_id=? ORDER BY id", (a["turn"]["turn_id"],))]
+    finally:
+        con.close()
+    return {"preselected": [titles.get(i, "?") for i in pre_ids], "titles": titles,
+            "preselect": next((e for e in events if e["source"] == "preselect"), None),
+            "tools": [e for e in events if e["source"] == "tool"]}
+
+
 def main() -> None:
     db = Path(tempfile.mkdtemp()) / "demo.db"
     repo = Repo(db)
@@ -54,6 +103,36 @@ def main() -> None:
     print(f"服务已起：{base}（独立临时 DB，不碰你的数据）")
 
     try:
+        say("幕0 RAG 检索：问法不含任何预置关键词 → 向量+关键词混合召回 → 按融合名次预选 3 条进上下文")
+        idx = wait_index(db)
+        print(f"索引：{'就绪 version=%d，%d 个切块（后台构建、原子发布）' % (idx['version'], idx['chunks']) if idx else '60s 内未就绪，将降级为关键词检索'}")
+        rag_cid = create_conversation(base, "explain-first", 1)
+        print("用户：x²−5x+6=0 怎么解？")
+        evs0, tid0 = run_stream(base, rag_cid, "x²−5x+6=0 怎么解？", "demo-rag-1")
+        a0 = audit(base, rag_cid, tid0)
+        f0 = retrieval_facts(db, a0)
+        print("预选材料（检索 top-k 候选 → 按融合名次取前 3，写入 system prompt）："
+              + (" ".join(f"《{t}》" for t in f0["preselected"]) or "（无）"))
+        if f0["preselect"]:
+            e = f0["preselect"]
+            print(f"检索审计 retrieval_events：source=preselect index_version={e['index_version']} "
+                  f"degraded={e['degraded']} 候选={len(json.loads(e['top_k']))}")
+        n = 0
+        for t in a0["tool_calls"]:
+            if t["tool_name"] != "query_material":
+                continue
+            ev = f0["tools"][n] if n < len(f0["tools"]) else None
+            n += 1
+            delivered = t["result_ref"] or []
+            hits = [h["chunk_id"] for h in json.loads(ev["top_k"])] if ev else []
+            new = " ".join(f"《{f0['titles'].get(i, '?')}》" for i in delivered)
+            print(f"模型追加查询 query_material({t['args'].get('query')!r})：命中 {len(hits)} 条 → "
+                  f"新下发 {len(delivered)} 条{new}；已在上下文 {len(hits) - len(delivered)} 条"
+                  "（只回标题，不重复正文）")
+        if n == 0:
+            print("模型未追加查询（预选材料已够用）")
+        print(f"助手：{brief(a0['messages'][1]['content'])}" if evs0[-1][0] == "done" else f"终止事件：{evs0[-1]}")
+
         say("幕1 建对话：practice-first（练习优先）")
         cid = create_conversation(base, "practice-first", 1)
         print(f"conversation_id = {cid}")
@@ -120,7 +199,8 @@ def main() -> None:
         print("（explain-first：若同轮既讲解又出题，provide_explanation 必先于 ask_question；本轮可能纯讲解）")
 
         say("小结：本 demo 验证的能力")
-        print(" 策略门控/行为工具闭环/审计两块/取消/断线后台继续/策略切换 —— 全部真实 API。")
+        print(" RAG 检索（混合召回 / 按融合名次预选 / 工具查询去重）/ 策略门控 / 行为工具闭环 / 审计两块")
+        print(" / 取消 / 断线后台继续 / 策略切换 —— 全部真实 API")
         print(" 延伸材料：eval/evidence/tool_call_example.md（工具闭环证据）")
         print("           eval/REPORT.md（两策略两跑对比）")
         print("           docs/architecture.png（架构图）")
